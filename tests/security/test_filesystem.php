@@ -186,4 +186,18 @@ $tests['a root configured through a symlink remains usable'] = function () use (
     securityAssert($volume->getContents(securityHash($volume, 'inside/normal.txt')) === 'inside content', 'Symlinked root could not read its file');
 };
 
+$tests['failed replacement preserves original bytes and mode'] = function () use ($volume, $root, $rootHash) {
+    $destination = $root . '/replace.txt';
+    file_put_contents($destination, 'original');
+    chmod($destination, 0600);
+    $source = $root . '/inside/normal.txt';
+    $short = fopen('php://temp', 'w+b');
+    securityAssert($volume->upload($short, $rootHash, 'replace.txt', $source) === false, 'Incomplete stream accepted');
+    fclose($short);
+    securityAssert(file_get_contents($destination) === 'original', 'Failed upload changed original');
+    $full = fopen($source, 'rb');
+    securityAssert((bool)$volume->upload($full, $rootHash, 'replace.txt', $source), 'Authorized replacement failed');
+    fclose($full);
+    securityAssert(file_get_contents($destination) === file_get_contents($source) && (fileperms($destination) & 0777) === 0600, 'Contents or mode mismatch');
+};
 exit(securityRunTests($tests));

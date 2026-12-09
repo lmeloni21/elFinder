@@ -63,8 +63,11 @@ $finder = new elFinder(array(
     'session' => new SecurityTestSession(), 'commonTempPath' => $fixture, 'connectionFlagsPath' => $fixture,
     'roots' => array(array(
         'driver' => 'LocalFileSystem', 'path' => $fixture . '/volume', 'id' => 'archives', 'tmbPath' => '',
+        'attributes' => [['pattern' => '~(?:^|/)private[.]txt$~', 'hidden' => true, 'read' => false, 'write' => false]],
         'uploadDeny' => array('all'), 'uploadAllow' => array('text/plain', 'application/zip'), 'uploadOrder' => array('deny', 'allow'),
-        'archivers' => array('extract' => array('application/zip' => array('cmd' => 'phpfunction', 'argc' => array('SecurityArchiveDriver', 'unpackForVolume'), 'ext' => 'zip'))),
+        'archivers' => array(
+            'create' => ['application/zip' => ['cmd' => 'phpfunction', 'argc' => ['elFinderVolumeDriver', 'zipArchiveZip'], 'ext' => 'zip']],
+            'extract' => array('application/zip' => array('cmd' => 'phpfunction', 'argc' => array('SecurityArchiveDriver', 'unpackForVolume'), 'ext' => 'zip'))),
     )),
 ));
 // Use the production extraction callback directly; the public volume tests also
@@ -80,4 +83,16 @@ $tests['quarantine preserves allowed files and filters forbidden MIME and names'
     securityAssert(!in_array('payload.php', $names) && !in_array('.hidden', $names), 'Forbidden archive entry was published');
 };
 
+$tests['recursive archive contains the readable subset'] = function () use ($volume, $fixture) {
+    $folder = $fixture . '/volume/documents';
+    mkdir($folder);
+    file_put_contents($folder . '/public.txt', 'public');
+    file_put_contents($folder . '/private.txt', 'private');
+    $result = $volume->archive([securityHash($volume, 'documents')], 'application/zip', 'export.zip');
+    securityAssert((bool)$result, 'Archive creation failed ' . json_encode([$volume->error(), elFinder::$phpErrors]));
+    $zip = new ZipArchive();
+    securityAssert($zip->open($fixture . '/volume/export.zip') === true, 'Archive missing');
+    securityAssert($zip->getFromName('documents/public.txt') === 'public' && $zip->locateName('documents/private.txt') === false, 'Export did not match readable subset');
+    $zip->close();
+};
 exit(securityRunTests($tests));

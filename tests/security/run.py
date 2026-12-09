@@ -15,7 +15,7 @@ for source in sources:
     if result.returncode or 'Deprecated' in result.stdout + result.stderr:
         sys.exit(result.stdout + result.stderr)
 print(f'PASS PHP syntax and compile-time deprecation checks: {len(sources)} files', flush=True)
-for suite in ['php85', 'filesystem', 'csrf', 'archives', 'callbacks']:
+for suite in ['php85', 'profile', 'filesystem', 'csrf', 'archives', 'callbacks']:
     subprocess.run([php, '-d', 'xdebug.mode=off', '-d', 'error_reporting=32767',
                     str(ROOT / 'tests/security' / ('test_' + suite + '.php'))], check=True)
 for suite in ['url_upload', 'mysql']:

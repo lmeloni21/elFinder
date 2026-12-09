@@ -44,6 +44,7 @@ class elFinderVolumeTrash extends elFinderVolumeLocalFileSystem
             );
             array_unshift($opts['attributes'], $attr);
         }
+        $opts['disabled'] = array_unique(array_merge($this->options['disabled'], $opts['disabled'] ?? []));
         // force set `copyJoin` to true
         $opts['copyJoin'] = true;
 

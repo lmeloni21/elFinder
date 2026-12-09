@@ -25,6 +25,8 @@ class elFinderVolumeMySQL extends elFinderVolumeDriver
      **/
     protected $db = null;
 
+    protected $isLocalhost = false;
+
     /**
      * Tables to store files
      *
@@ -312,7 +314,7 @@ class elFinderVolumeMySQL extends elFinderVolumeDriver
     {
         $path = parent::decode($hash);
 
-        if ($path === '') {
+        if ($path === '' || $path === false) {
             return '';
         }
 
@@ -981,6 +983,46 @@ class elFinderVolumeMySQL extends elFinderVolumeDriver
         $size = $fstat['size'];
 
 
+    }
+
+    #[\Override]
+    protected function publishUpload($fp, $dir, $name, $stat, $existing)
+    {
+        $parent = $this->pathId($dir);
+        if ($parent === null || ($existing !== null && $this->pathId($existing) === null)) {
+            return false;
+        }
+        $data = stream_get_contents($fp);
+        if ($data === false || strlen($data) !== $stat['size']) {
+            return false;
+        }
+        $time = time();
+        if ($existing === null) {
+            $stmt = $this->db->prepare('INSERT INTO ' . $this->tbf
+                . ' (content,size,mtime,mime,width,height,parent_id,name) VALUES (?,?,?,?,?,?,?,?)');
+            $stmt->bind_param('siisiiis', $data, $stat['size'], $time, $stat['mime'], $stat['width'], $stat['height'], $parent, $name);
+        } else {
+            $stmt = $this->db->prepare('UPDATE ' . $this->tbf
+                . " SET content=?,size=?,mtime=?,mime=?,width=?,height=? WHERE parent_id=? AND name=? AND id=? AND `write`='1' AND locked='0' AND hidden='0'");
+            $stmt->bind_param('siisiiisi', $data, $stat['size'], $time, $stat['mime'], $stat['width'], $stat['height'], $parent, $name, $existing);
+        }
+        try {
+            if (!$this->execute($stmt)) {
+                return false;
+            }
+        } catch (mysqli_sql_exception) {
+            return false;
+        }
+        if ($existing !== null && $stmt->affected_rows === 0) {
+            $check = $this->db->prepare('SELECT id FROM ' . $this->tbf
+                . " WHERE id=? AND parent_id=? AND name=? AND content=? AND `write`='1' AND locked='0' AND hidden='0'");
+            $check->bind_param('iiss', $existing, $parent, $name, $data);
+            if (!$this->execute($check) || !$check->get_result()->fetch_row()) {
+                return false;
+            }
+        }
+        $this->clearcache();
+        return $existing ?? $this->db->insert_id;
     }
 
     /**

@@ -1033,6 +1033,43 @@ class elFinderVolumeLocalFileSystem extends elFinderVolumeDriver
         return rmdir($path);
     }
 
+    #[\Override]
+    protected function publishUpload($fp, $dir, $name, $stat, $existing)
+    {
+        $dir = $this->convEncIn($dir);
+        $path = $this->_joinPath($dir, $this->convEncIn($name));
+        $stage = tempnam($dir, '.elf-upload-');
+        if (!$stage) {
+            return false;
+        }
+        try {
+            if (dirname($stage) !== realpath($dir) || !($out = fopen($stage, 'wb'))) {
+                return false;
+            }
+            try {
+                if (stream_copy_to_stream($fp, $out) !== $stat['size'] || !fflush($out)) {
+                    return false;
+                }
+            } finally {
+                fclose($out);
+            }
+            $mode = $existing === null ? $this->options['fileMode'] : fileperms($path) & 0777;
+            if (!chmod($stage, $mode)) {
+                return false;
+            }
+            if (!empty($this->options['keepTimestamp']['upload']) && ($info = fstat($fp))) {
+                touch($stage, $info['mtime']);
+            }
+            // link() atomically reserves a new name. rename() replaces an approved file.
+            $ok = $existing === null ? link($stage, $path) : rename($stage, $path);
+            return $ok ? $this->convEncOut($path) : false;
+        } finally {
+            if (is_file($stage)) {
+                unlink($stage);
+            }
+        }
+    }
+
     /**
      * Create new file and write into it from file pointer.
      * Return new file path or false on error.
@@ -1156,17 +1193,15 @@ class elFinderVolumeLocalFileSystem extends elFinderVolumeDriver
 
         if ($this->quarantine) {
 
-            $dir = $this->quarantine . DIRECTORY_SEPARATOR . md5(basename($path) . mt_rand());
+            $dir = $this->quarantine . DIRECTORY_SEPARATOR . bin2hex(random_bytes(16));
             $archive = (isset($arc['toSpec']) || $arc['cmd'] === 'phpfunction') ? '' : $dir . DIRECTORY_SEPARATOR . basename($path);
 
-            if (!mkdir($dir)) {
+            if (!mkdir($dir, 0700)) {
                 return false;
             }
 
             // insurance unexpected shutdown
             register_shutdown_function(array($this, 'rmdirRecursive'), realpath($dir));
-
-            chmod($dir, 0777);
 
             // copy in quarantine
             if (!is_readable($path) || ($archive && !copy($path, $archive))) {
@@ -1175,7 +1210,7 @@ class elFinderVolumeLocalFileSystem extends elFinderVolumeDriver
 
             // extract in quarantine
             try {
-                $this->unpackArchive($path, $arc, $archive ? true : $dir);
+                $this->unpackArchive($archive ?: $path, $arc, $archive ? true : $dir);
             } catch(Exception $e) {
                 return $this->setError($e->getMessage());
             }
@@ -1213,6 +1248,10 @@ class elFinderVolumeLocalFileSystem extends elFinderVolumeDriver
                 return $this->setError(elFinder::ERROR_ARC_MAXSIZE);
             }
 
+            $ls = self::localScandir($dir);
+            if (!$ls) {
+                return false;
+            }
             $extractTo = $this->extractToNewdir; // 'auto', ture or false
 
             // archive contains one item - extract in archive dir
@@ -1235,13 +1274,18 @@ class elFinderVolumeLocalFileSystem extends elFinderVolumeDriver
             if ($name !== '') {
                 $result = dirname($path) . DIRECTORY_SEPARATOR . $name;
 
-                if (!rename($src, $result)) {
+                if (!$this->canPublishExtracted($src, $result) || !rename($src, $result)) {
                     $this->delTree($dir);
                     return false;
                 }
             } else {
                 $dstDir = dirname($path);
                 $result = array();
+                foreach ($ls as $name) {
+                    if (!$this->canPublishExtracted($dir . DIRECTORY_SEPARATOR . $name, $dstDir . DIRECTORY_SEPARATOR . $name)) {
+                        return $this->setError(elFinder::ERROR_PERM_DENIED);
+                    }
+                }
                 foreach ($ls as $name) {
                     $target = $dstDir . DIRECTORY_SEPARATOR . $name;
                     if (self::localMoveRecursive($dir . DIRECTORY_SEPARATOR . $name, $target, true, $this->options['copyJoin'])) {
@@ -1260,6 +1304,33 @@ class elFinderVolumeLocalFileSystem extends elFinderVolumeDriver
         }
         //TODO: Add return statement here
         return false;
+    }
+
+    private function canPublishExtracted($source, $destination)
+    {
+        $directory = is_dir($source);
+        if (is_link($source) || is_link($destination)
+            || !$this->allowCreate(dirname($destination), basename($destination), $directory)) {
+            return false;
+        }
+        if (file_exists($destination)) {
+            $existing = $this->stat($destination);
+            if (empty($existing['write']) || !empty($existing['locked']) || !empty($existing['hidden'])
+                || $directory !== is_dir($destination) || ($directory && !$this->options['copyJoin'])
+                || (!$directory && !$this->options['copyOverwrite'])) {
+                return false;
+            }
+        }
+        if ($directory) {
+            foreach (self::localScandir($source) as $name) {
+                if (!$this->canPublishExtracted($source . DIRECTORY_SEPARATOR . $name, $destination . DIRECTORY_SEPARATOR . $name)) {
+                    return false;
+                }
+            }
+        } elseif ($this->mimeDetect !== 'internal' && !$this->allowPutMime($this->mimetype($source, basename($destination)))) {
+            return false;
+        }
+        return true;
     }
 
     /**

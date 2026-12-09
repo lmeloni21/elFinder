@@ -417,7 +417,7 @@ class elFinderVolumeBox extends elFinderVolumeDriver
             ), $headers);
         }
 
-        $result = elFinder::curlExec($curl, array(), $headers, $postData);
+        $result = elFinder::curlExec($curl, [CURLOPT_FOLLOWLOCATION => $decodeOrParent === false], $headers, $postData);
 
         if (!$decodeOrParent) {
             return $result;
@@ -862,21 +862,6 @@ class elFinderVolumeBox extends elFinderVolumeDriver
         return true;
     }
 
-    /**
-     * Return debug info for client.
-     *
-     * @return array
-     **/
-    public function debug()
-    {
-        $res = parent::debug();
-        if (!empty($this->options['netkey']) && !empty($this->options['accessToken'])) {
-            $res['accessToken'] = $this->options['accessToken'];
-        }
-
-        return $res;
-    }
-
     /*********************************************************************/
     /*                        INIT AND CONFIGURE                         */
     /*********************************************************************/
@@ -1296,6 +1281,13 @@ class elFinderVolumeBox extends elFinderVolumeDriver
      */
     public function getContentUrl($hash, $options = array())
     {
+        $file = $this->file($hash);
+        if (empty($file['read']) || !empty($file['hidden'])) {
+            return false;
+        }
+        if (!$this->options['allowSharing'] || empty($options['share'])) {
+            return parent::getContentUrl($hash, $options);
+        }
         if (!empty($options['onetime']) && $this->options['onetimeUrl']) {
             return parent::getContentUrl($hash, $options);
         }
@@ -1423,7 +1415,10 @@ class elFinderVolumeBox extends elFinderVolumeDriver
      **/
     protected function _abspath($path)
     {
-        return $path;
+        return $this->checkedObjectPath($path, function ($item) {
+            $raw = $this->_bd_query($item, true);
+            return isset($raw->parent->id) ? [(string)$raw->parent->id] : [];
+        });
     }
 
     /**

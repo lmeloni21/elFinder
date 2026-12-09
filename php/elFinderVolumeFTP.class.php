@@ -135,9 +135,9 @@ class elFinderVolumeFTP extends elFinderVolumeDriver
      */
     public function netmountPrepare($options)
     {
-        if (!empty($_REQUEST['encoding']) && iconv('UTF-8', $_REQUEST['encoding'], '') !== false) {
+        if (!empty($_REQUEST['encoding']) && is_string($_REQUEST['encoding']) && iconv('UTF-8', $_REQUEST['encoding'], '') !== false) {
             $options['encoding'] = $_REQUEST['encoding'];
-            if (!empty($_REQUEST['locale']) && setlocale(LC_ALL, $_REQUEST['locale'])) {
+            if (!empty($_REQUEST['locale']) && is_string($_REQUEST['locale']) && setlocale(LC_ALL, $_REQUEST['locale'])) {
                 setlocale(LC_ALL, elFinder::$locale);
                 $options['locale'] = $_REQUEST['locale'];
             }
@@ -762,16 +762,14 @@ class elFinderVolumeFTP extends elFinderVolumeDriver
      **/
     protected function _abspath($path)
     {
-        if ($path === $this->separator) {
+        if ($path === '/') {
             return $this->root;
-        } else {
-            if ($path[0] === $this->separator) {
-                // for link
-                return $path;
-            } else {
-                return $this->_joinPath($this->root, $path);
-            }
         }
+        if (!is_string($path) || preg_match('~(?:^|/)[.]{1,2}(?:/|$)|[[:cntrl:]]~', $path)) {
+            return false;
+        }
+        $resolved = str_starts_with($path, '/') ? $path : $this->_joinPath($this->root, $path);
+        return $this->_inpath($resolved, $this->root) ? $resolved : false;
     }
 
     /**

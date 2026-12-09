@@ -369,7 +369,7 @@ class elFinderVolumeOneDrive extends elFinderVolumeDriver
         $curl = $this->_od_prepareCurl($path);
 
         if ($contents) {
-            $res = elFinder::curlExec($curl);
+            $res = elFinder::curlExec($curl, [CURLOPT_FOLLOWLOCATION => true]);
         } else {
             $result = json_decode(elFinder::curlExec($curl));
             if (isset($result->value)) {
@@ -976,21 +976,6 @@ class elFinderVolumeOneDrive extends elFinderVolumeDriver
         return true;
     }
 
-    /**
-     * Return debug info for client.
-     *
-     * @return array
-     **/
-    public function debug()
-    {
-        $res = parent::debug();
-        if (!empty($this->options['netkey']) && !empty($this->options['accessToken'])) {
-            $res['accessToken'] = $this->options['accessToken'];
-        }
-
-        return $res;
-    }
-
     /*********************************************************************/
     /*                        INIT AND CONFIGURE                         */
     /*********************************************************************/
@@ -1382,6 +1367,13 @@ class elFinderVolumeOneDrive extends elFinderVolumeDriver
      **/
     public function getContentUrl($hash, $options = array())
     {
+        $file = $this->file($hash);
+        if (empty($file['read']) || !empty($file['hidden'])) {
+            return false;
+        }
+        if (!$this->options['allowSharing'] || empty($options['share'])) {
+            return parent::getContentUrl($hash, $options);
+        }
         if (!empty($options['onetime']) && $this->options['onetimeUrl']) {
             return parent::getContentUrl($hash, $options);
         }
@@ -1500,7 +1492,10 @@ class elFinderVolumeOneDrive extends elFinderVolumeDriver
      **/
     protected function _abspath($path)
     {
-        return $path;
+        return $this->checkedObjectPath($path, function ($item) {
+            $raw = $this->_od_query($item, true, false, ['query' => ['select' => 'id,parentReference']]);
+            return isset($raw->parentReference->id) ? [(string)$raw->parentReference->id] : [];
+        });
     }
 
     /**
@@ -2081,7 +2076,7 @@ class elFinderVolumeOneDrive extends elFinderVolumeDriver
                 curl_setopt_array($curl, array(
                     CURLOPT_RETURNTRANSFER => true,
                 ));
-                $contents = elFinder::curlExec($curl);
+                $contents = elFinder::curlExec($curl, [CURLOPT_FOLLOWLOCATION => true]);
             } else {
                 list(, $itemId) = $this->_od_splitPath($path);
                 $url = self::API_URL . $itemId . '/content';

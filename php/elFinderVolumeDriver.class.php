@@ -244,6 +244,7 @@ abstract class elFinderVolumeDriver
         'URL' => '',
         // enable onetime URL to a file - (true, false, 'auto' (true if a temporary directory is available) or callable (A function that return onetime URL))
         'onetimeUrl' => 'auto',
+        'allowSharing' => false,
         // directory link url to own manager url with folder hash (`true`, `false`, `'hide'`(No show) or default `'auto'`: URL is empty then `true` else `false`)
         'dirUrlOwn' => 'auto',
         // directory separator. required by client to show paths correctly
@@ -403,7 +404,7 @@ abstract class elFinderVolumeDriver
         // order to process uploadAllow and uploadDeny options
         'uploadOrder' => array('deny', 'allow'),
         // maximum upload file size. NOTE - this is size for every uploaded files
-        'uploadMaxSize' => 0,
+        'uploadMaxSize' => '64M',
         // Maximum number of folders that can be created at one time. (0: unlimited)
         'uploadMaxMkdirs' => 0,
         // maximum number of chunked upload connection. `-1` to disable chunked upload
@@ -919,7 +920,7 @@ abstract class elFinderVolumeDriver
         }
 
         // check onetimeUrl
-        if (strtolower($this->options['onetimeUrl']) === 'auto') {
+        if (is_string($this->options['onetimeUrl']) && strtolower($this->options['onetimeUrl']) === 'auto') {
             $this->options['onetimeUrl'] = elFinder::getStaticVar('commonTempPath')? true : false;
         }
 
@@ -2211,7 +2212,7 @@ abstract class elFinderVolumeDriver
     public function open($hash)
     {
         if (($file = $this->file($hash)) == false
-            || $file['mime'] == 'directory') {
+            || empty($file['read']) || !empty($file['hidden']) || $file['mime'] == 'directory') {
             return false;
         }
         // check extra option for network stream pointer
@@ -2498,6 +2499,9 @@ abstract class elFinderVolumeDriver
         if (isset($hashes[$name])) {
             $test = $this->decode($hashes[$name]);
             $file = $this->stat($test);
+            if (!$file || ($file['phash'] ?? null) !== $dst || $file['name'] !== $name) {
+                return $this->setError(elFinder::ERROR_PERM_DENIED);
+            }
         } else {
             $test = $this->joinPathCE($dstpath, $name);
             $file = $this->isNameExists($test);
@@ -2505,14 +2509,15 @@ abstract class elFinderVolumeDriver
 
         $this->clearcache();
 
-        if ($file && $file['name'] === $name) { // file exists and check filename for item ID based filesystem
+        $existing = null;
+        if ($file && $file['name'] === $name) {
             if ($this->uploadOverwrite) {
-                if (!$file['write']) {
+                if (!$file['write'] || !empty($file['locked']) || !empty($file['hidden']) || !empty($file['thash'])) {
                     return $this->setError(elFinder::ERROR_PERM_DENIED);
                 } elseif ($file['mime'] == 'directory') {
                     return $this->setError(elFinder::ERROR_NOT_REPLACE, $name);
                 }
-                $this->remove($test);
+                $existing = $test;
             } else {
                 $name = $this->uniqueName($dstpath, $name, '-', false);
             }
@@ -2535,10 +2540,11 @@ abstract class elFinderVolumeDriver
             $stat['height'] = $s[1];
         }
         // $this->clearcache();
-        if (($path = $this->saveCE($fp, $dstpath, $name, $stat)) == false) {
+        if (($path = $this->publishUpload($fp, $dstpath, $name, $stat, $existing)) === false) {
             return false;
         }
 
+        $this->clearstatcache();
         $stat = $this->stat($path);
         // Try get URL
         if (empty($stat['url']) && ($url = $this->getContentUrl($stat['hash']))) {
@@ -2546,6 +2552,15 @@ abstract class elFinderVolumeDriver
         }
 
         return $stat;
+    }
+
+    /** Drivers can opt into replacement when they can preserve the original on failure. */
+    protected function publishUpload($fp, $dir, $name, $stat, $existing)
+    {
+        if ($existing !== null) {
+            return $this->setError(elFinder::ERROR_NOT_REPLACE, $name);
+        }
+        return $this->saveCE($fp, $dir, $name, $stat);
     }
 
     /**
@@ -2839,16 +2854,26 @@ abstract class elFinderVolumeDriver
             if ($file['size'] > 0 && $dMime !== $file['mime']) {
                 return $this->setError(elFinder::ERROR_PERM_DENIED);
             }
-            $content = base64_decode(substr($content, strlen($m[0])));
+            $content = base64_decode(substr($content, strlen($m[0])), true);
+            if ($content === false) {
+                return $this->setError(elFinder::ERROR_INV_PARAMS);
+            }
         }
 
+        if (strlen($content) > $this->getUploadMaxSize()) {
+            return $this->setError(elFinder::ERROR_UPLOAD_FILE_SIZE);
+        }
         // check MIME
         $name = $this->basenameCE($path);
         $mime = '';
         $mimeByName = $this->mimetype($name, true);
         if ($this->mimeDetect !== 'internal') {
-            if ($tp = $this->tmpfile()) {
-                fwrite($tp, $content);
+            if (!($tp = $this->tmpfile()) || fwrite($tp, $content) !== strlen($content)) {
+                if ($tp) {
+                    fclose($tp);
+                }
+                return $this->setError(elFinder::ERROR_UPLOAD_TEMP);
+            } else {
                 $info = stream_get_meta_data($tp);
                 $filepath = $info['uri'];
                 $mime = $this->mimetype($filepath, $name);
@@ -2945,7 +2970,7 @@ abstract class elFinderVolumeDriver
         }
 
         $files = array();
-        $useRemoteArchive = !empty($this->options['useRemoteArchive']);
+        $useRemoteArchive = $this instanceof elFinderVolumeLocalFileSystem || !empty($this->options['useRemoteArchive']);
 
         $dir = '';
         foreach ($hashes as $hash) {
@@ -2968,12 +2993,15 @@ abstract class elFinderVolumeDriver
         }
 
         if ($name === '') {
-            $name = count($files) == 1 ? $files[0] : 'Archive';
+            $name = count($files) == 1 ? $file['name'] : 'Archive';
         } else {
             $name = str_replace(array('/', '\\'), '_', preg_replace('/\.' . preg_quote($archiver['ext'], '/') . '$/i', '', $name));
         }
         $name .= '.' . $archiver['ext'];
         $name = $this->uniqueName($dir, $name, '');
+        if (!$this->allowCreate($dir, $name, false)) {
+            return $this->setError(elFinder::ERROR_PERM_DENIED);
+        }
         $this->clearcache();
         if ($useRemoteArchive) {
             return ($path = $this->remoteArchive($files, $name, $archiver)) ? $this->stat($path) : false;
@@ -2999,7 +3027,8 @@ abstract class elFinderVolumeDriver
         if ($file0 && ($dir = $this->getItemsInHand($hashes))) {
             $files = self::localScandir($dir);
             if ($files) {
-                if ($arc = $this->makeArchive($dir, $files, $name, $arc)) {
+                $stageName = bin2hex(random_bytes(16)) . '.' . $arc['ext'];
+                if ($arc = $this->makeArchive($dir, $files, $stageName, $arc)) {
                     if ($fp = fopen($arc, 'rb')) {
                         $fstat = stat($arc);
                         $stat = array(
@@ -3008,8 +3037,10 @@ abstract class elFinderVolumeDriver
                             'mime' => $this->mimetype($arc, $name)
                         );
                         $path = $this->decode($file0['phash']);
-                        $resPath = $this->saveCE($fp, $path, $name, $stat);
-                        fclose($fp);
+                        $resPath = $this->publishUpload($fp, $path, $name, $stat, null);
+                        if (is_resource($fp)) {
+                            fclose($fp);
+                        }
                     }
                 }
             }
@@ -3273,53 +3304,50 @@ abstract class elFinderVolumeDriver
      */
     public function getContentUrl($hash, $options = array())
     {
-        if (($file = $this->file($hash)) === false) {
+        if (!($file = $this->file($hash)) || empty($file['read']) || !empty($file['hidden'])) {
             return false;
         }
         if (!empty($options['onetime']) && $this->options['onetimeUrl']) {
             if (is_callable($this->options['onetimeUrl'])) {
                 return call_user_func_array($this->options['onetimeUrl'], array($file, $options, $this));
             } else {
+                $tmpdir = elFinder::getStaticVar('commonTempPath');
+                if (!$tmpdir || !($source = $this->open($hash))) {
+                    return false;
+                }
+                $tmp = tempnam($tmpdir, 'ELF');
                 $ret = false;
-                if ($tmpdir = elFinder::getStaticVar('commonTempPath')) {
-                    if ($source = $this->open($hash)) {
-                        if ($_dat = tempnam($tmpdir, 'ELF')) {
-                            $token = md5($_dat . session_id());
-                            $dat = $tmpdir . DIRECTORY_SEPARATOR . 'ELF' . $token;
-                            if (rename($_dat, $dat)) {
-                                $info = stream_get_meta_data($source);
-                                if (!empty($info['uri'])) {
-                                    $tmp = $info['uri'];
-                                } else {
-                                    $tmp = tempnam($tmpdir, 'ELF');
-                                    if ($dest = fopen($tmp, 'wb')) {
-                                        if (!stream_copy_to_stream($source, $dest)) {
-                                            $tmp = false;
-                                        }
-                                        fclose($dest);
-                                    }
-                                }
-                                $this->close($source, $hash);
-                                if ($tmp) {
-                                    $info = array(
-                                        'file' => base64_encode($tmp),
-                                        'name' => $file['name'],
-                                        'mime' => $file['mime'],
-                                        'ts' => $file['ts']
-                                    );
-                                    if (file_put_contents($dat, json_encode($info))) {
-                                        $conUrl = elFinder::getConnectorUrl();
-                                        $ret = $conUrl . (str_contains($conUrl, '?')? '&' : '?') . 'cmd=file&onetime=1&target=' . $token;
-
-                                    }
-                                }
-                                if (!$ret) {
-                                    unlink($dat);
-                                }
-                            } else {
-                                unlink($_dat);
-                            }
+                try {
+                    if (!$tmp || !($dest = fopen($tmp, 'wb'))) {
+                        return false;
+                    }
+                    try {
+                        if (stream_copy_to_stream($source, $dest) !== (int)$file['size'] || !fflush($dest)) {
+                            return false;
                         }
+                    } finally {
+                        fclose($dest);
+                    }
+                    $token = bin2hex(random_bytes(32));
+                    $manifest = $tmpdir . DIRECTORY_SEPARATOR . 'ELF' . $token;
+                    $info = ['file' => basename($tmp), 'name' => $file['name'], 'mime' => $file['mime'],
+                        'ts' => $file['ts'], 'expires' => time() + 3600, 'target' => $hash];
+                    if (!($handle = fopen($manifest, 'xb'))) {
+                        return false;
+                    }
+                    $json = json_encode($info);
+                    $saved = chmod($manifest, 0600) && $json !== false && fwrite($handle, $json) === strlen($json) && fflush($handle);
+                    fclose($handle);
+                    if (!$saved) {
+                        unlink($manifest);
+                        return false;
+                    }
+                    $conUrl = elFinder::getConnectorUrl();
+                    $ret = $conUrl . (str_contains($conUrl, '?') ? '&' : '?') . 'cmd=file&onetime=1&target=' . $token;
+                } finally {
+                    $this->close($source, $hash);
+                    if (!$ret && $tmp) {
+                        unlink($tmp);
                     }
                 }
                 return $ret;
@@ -3517,7 +3545,7 @@ abstract class elFinderVolumeDriver
 
     public function setUploadOverwrite($var)
     {
-        $this->uploadOverwrite = (bool)$var;
+        $this->uploadOverwrite = !empty($this->options['uploadOverwrite']) && (bool)$var;
     }
 
     /**
@@ -3760,6 +3788,30 @@ abstract class elFinderVolumeDriver
      * @return string
      * @author Naoki Sawada
      **/
+    protected function checkedObjectPath($path, callable $parents)
+    {
+        if ($path === $this->root) {
+            return $path;
+        }
+        $prefix = rtrim($this->root, '/') . '/';
+        if (!is_string($path) || !str_starts_with($path, $prefix)) {
+            return false;
+        }
+        $parent = basename($this->root);
+        $items = explode('/', substr($path, strlen($prefix)));
+        if (count($items) > 128) {
+            return false;
+        }
+        foreach ($items as $item) {
+            if (!preg_match('/^[A-Za-z0-9_!.-]+$/D', $item) || $item === '.' || $item === '..'
+                || ($this->root !== '/' && !in_array($parent, $parents($item), true))) {
+                return false;
+            }
+            $parent = $item;
+        }
+        return $path;
+    }
+
     protected function abspathCE($path)
     {
         return (!$this->encoding) ? $this->_abspath($path) : $this->convEncOut($this->_abspath($this->convEncIn($path)));
@@ -3932,11 +3984,14 @@ abstract class elFinderVolumeDriver
      **/
     protected function decode($hash)
     {
-        if (str_starts_with($hash, $this->id)) {
+        if (is_string($hash) && str_starts_with($hash, $this->id)) {
             // cut volume id after it was prepended in encode
             $h = substr($hash, strlen($this->id));
             // replace HTML safe base64 to normal
-            $h = base64_decode(strtr($h, '-_.', '+/='));
+            $h = base64_decode(strtr($h, '-_.', '+/='), true);
+            if ($h === false || $h === '' || str_contains($h, "\0")) {
+                return false;
+            }
             // TODO uncrypt hash and return path
             $path = $this->uncrypt($h);
             // change separator
@@ -4323,7 +4378,6 @@ abstract class elFinderVolumeDriver
             }
             register_shutdown_function(array($this, 'rmdirRecursive'), $dir);
         }
-        $canLink ??= $this instanceof elFinderVolumeLocalFileSystem;
         elFinder::checkAborted();
         $res = true;
         $files = array();
@@ -4331,7 +4385,7 @@ abstract class elFinderVolumeDriver
             if (($file = $this->file($hash)) == false) {
                 continue;
             }
-            if (!$file['read']) {
+            if (!$file['read'] || !empty($file['hidden']) || !empty($file['thash'])) {
                 continue;
             }
 
@@ -4352,8 +4406,11 @@ abstract class elFinderVolumeDriver
             if ($file['mime'] === 'directory') {
                 $chashes = array();
                 $_files = $this->scandir($hash);
+                if ($_files === false) {
+                    return false;
+                }
                 foreach ($_files as $_file) {
-                    if ($file['read']) {
+                    if (!empty($_file['read']) && empty($_file['hidden']) && empty($_file['thash'])) {
                         $chashes[] = $_file['hash'];
                     }
                 }
@@ -4366,23 +4423,31 @@ abstract class elFinderVolumeDriver
                 !empty($file['ts']) && touch($target, $file['ts']);
             } else {
                 $path = $this->decode($hash);
-                if (!$canLink || !($canLink = $this->localFileSystemSymlink($path, $target))) {
-                    if (file_exists($target)) {
-                        unlink($target);
-                    }
-                    if ($fp = $this->fopenCE($path)) {
-                        if ($tfp = fopen($target, 'wb')) {
-                            $totalSize += stream_copy_to_stream($fp, $tfp);
-                            fclose($tfp);
-                        }
-                        !empty($file['ts']) && touch($target, $file['ts']);
-                        $this->fcloseCE($fp, $path);
-                    }
-                } else {
-                    $totalSize += filesize($path);
+                $limit = (int)$this->options['maxArcFilesSize'];
+                if ($limit > 0 && $file['size'] > $limit - $totalSize) {
+                    return $this->setError(elFinder::ERROR_ARC_MAXSIZE);
                 }
-                if ($this->options['maxArcFilesSize'] > 0 && $this->options['maxArcFilesSize'] < $totalSize) {
-                    $res = $this->setError(elFinder::ERROR_ARC_MAXSIZE);
+                if (!($fp = $this->fopenCE($path))) {
+                    return false;
+                }
+                try {
+                    if (!($out = fopen($target, 'xb'))) {
+                        return false;
+                    }
+                    try {
+                        $copied = stream_copy_to_stream($fp, $out, $limit > 0 ? $limit - $totalSize + 1 : -1);
+                    } finally {
+                        fclose($out);
+                    }
+                } finally {
+                    $this->fcloseCE($fp, $path);
+                }
+                if ($copied === false || ($limit > 0 && $copied > $limit - $totalSize)) {
+                    return $this->setError(elFinder::ERROR_ARC_MAXSIZE);
+                }
+                $totalSize += $copied;
+                if (!empty($file['ts'])) {
+                    touch($target, $file['ts']);
                 }
             }
         }
@@ -4521,7 +4586,7 @@ abstract class elFinderVolumeDriver
      **/
     protected function stat($path)
     {
-        if ($path === false || is_null($path)) {
+        if ($path === false || $path === '' || is_null($path)) {
             return false;
         }
         $is_root = ($path == $this->root);
@@ -7217,11 +7282,10 @@ abstract class elFinderVolumeDriver
         }
         if (!$copyJoin || !is_dir($target)) {
             if ($overWrite) {
-                if (is_dir($target)) {
-                    $del = self::localRmdirRecursive($target);
-                } else {
-                    $del = unlink($target);
+                if (!is_dir($src) && !is_dir($target)) {
+                    return rename($src, $target);
                 }
+                $del = is_dir($target) ? self::localRmdirRecursive($target) : unlink($target);
                 if ($del) {
                     return rename($src, $target);
                 }

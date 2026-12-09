@@ -202,6 +202,9 @@ class elFinder
      */
     protected $urlUploadFilter = null;
 
+    // Maximum aggregate temporary space for upload chunks sharing one directory.
+    protected $chunkTempMaxBytes = 268435456;
+
     /**
      * Headers of last remote content response
      *
@@ -403,6 +406,7 @@ class elFinder
      * @var string URL
      */
     protected $callbackWindowURL = '';
+    protected $callbackOrigin = '/';
 
     /**
      * hash of items to unlock on command completion
@@ -640,6 +644,10 @@ class elFinder
         // regist Shutdown function
         register_shutdown_function(array('elFinder', 'onShutdown'));
 
+        foreach ($opts['disabledCommands'] ?? [] as $command) {
+            unset($this->commands[$command]);
+        }
+
         // convert PATH_INFO to GET query
         if (!empty($_SERVER['PATH_INFO'])) {
             $_ps = explode('/', trim($_SERVER['PATH_INFO'], '/'));
@@ -702,7 +710,7 @@ class elFinder
         $this->session->start();
 
         // 'netmount' added to handle requests synchronously on unmount
-        $sessionUseCmds = array('netmount');
+        $sessionUseCmds = array('netmount', 'zipdl');
         if (isset($opts['sessionUseCmds']) && is_array($opts['sessionUseCmds'])) {
             $sessionUseCmds = array_merge($sessionUseCmds, $opts['sessionUseCmds']);
         }
@@ -716,7 +724,9 @@ class elFinder
         $this->sessionCloseEarlier = isset($opts['sessionCloseEarlier']) ? (bool)$opts['sessionCloseEarlier'] : true;
         $this->sessionUseCmds = array_flip($sessionUseCmds);
         $this->timeout = ($opts['timeout'] ?? 0);
+        $this->chunkTempMaxBytes = (int)($opts['chunkTempMaxBytes'] ?? $this->chunkTempMaxBytes);
         $this->uploadTempPath = ($opts['uploadTempPath'] ?? '');
+        $this->callbackOrigin = ($opts['callbackOrigin'] ?? '/') === '*' ? '/' : ($opts['callbackOrigin'] ?? '/');
         $this->callbackWindowURL = ($opts['callbackWindowURL'] ?? '');
         $this->maxTargets = (isset($opts['maxTargets']) ? intval($opts['maxTargets']) : $this->maxTargets);
         elFinder::$commonTempPath = (isset($opts['commonTempPath']) ? realpath($opts['commonTempPath']) : __DIR__ . '/.tmp');
@@ -853,8 +863,13 @@ class elFinder
         }
 
         // check for net volumes stored in session
-        $netVolumes = $this->getNetVolumes();
+        $netVolumes = isset($this->commands['netmount']) ? $this->getNetVolumes() : [];
         foreach ($netVolumes as $key => $root) {
+            $protocol = array_search($root['driver'] ?? null, self::$netDrivers, true);
+            if ($protocol === false) {
+                continue;
+            }
+            $root = array_replace($root, $this->optionsNetVolumes['*'] ?? [], $this->optionsNetVolumes[$protocol] ?? []);
             if (!isset($root['id'])) {
                 // given fixed unique id
                 if (!$root['id'] = $this->getNetVolumeUniqueId($netVolumes)) {
@@ -1306,7 +1321,7 @@ class elFinder
             $result['toasts'] = array_merge(((isset($result['toasts']) && is_array($result['toasts']))? $result['toasts'] : array()), $this->toastMessages);
         }
 
-        if ($this->debug || !empty($args['debug'])) {
+        if ($this->debug) {
             $result['debug'] = array(
                 'connector' => 'php',
                 'phpver' => PHP_VERSION,
@@ -1452,7 +1467,7 @@ class elFinder
      */
     protected function getNetVolumes()
     {
-        if ($data = $this->session->get('netvolume', array())) {
+        if ($this->session->get('netmountPolicyVersion') === 1 && ($data = $this->session->get('netvolume', array()))) {
             return $data;
         }
         return array();
@@ -1468,7 +1483,7 @@ class elFinder
      */
     protected function saveNetVolumes($volumes)
     {
-        $this->session->set('netvolume', $volumes);
+        $this->session->set('netvolume', $volumes)->set('netmountPolicyVersion', 1);
     }
 
     /**
@@ -1584,17 +1599,13 @@ class elFinder
             $args['path'] = '/';
         }
 
-        foreach ($args as $k => $v) {
-            if ($k != 'options' && $k != 'protocol' && $v) {
-                $options[$k] = $v;
+        foreach (['host', 'port', 'user', 'pass', 'path', 'alias'] as $field) {
+            if (isset($args[$field]) && $args[$field] !== '') {
+                $options[$field] = $args[$field];
             }
         }
-
-        if (is_array($args['options'])) {
-            foreach ($args['options'] as $key => $value) {
-                $options[$key] = $value;
-            }
-        }
+        $policy = array_replace($this->optionsNetVolumes['*'] ?? [], $this->optionsNetVolumes[$protocol] ?? []);
+        $options = array_replace($options, $policy);
 
         /* @var elFinderVolumeDriver $volume */
         $volume = new $class();
@@ -1627,13 +1638,7 @@ class elFinder
             }
         }
 
-        // load additional volume root options
-        if (!empty($this->optionsNetVolumes['*'])) {
-            $options = array_merge($this->optionsNetVolumes['*'], $options);
-        }
-        if (!empty($this->optionsNetVolumes[$protocol])) {
-            $options = array_merge($this->optionsNetVolumes[$protocol], $options);
-        }
+        $options = array_replace($options, $policy);
 
         if (!$key = $volume->netMountKey) {
             $key = md5($protocol . '-' . serialize($options));
@@ -1774,7 +1779,7 @@ class elFinder
             $result['api'] = sprintf('%.1F%03d', self::$ApiVersion, self::$ApiRevision);
             $result['uplMaxSize'] = ini_get('upload_max_filesize');
             $result['uplMaxFile'] = ini_get('max_file_uploads');
-            $result['netDrivers'] = array_keys(self::$netDrivers);
+            $result['netDrivers'] = $this->commandExists('netmount') ? array_keys(self::$netDrivers) : [];
             $result['maxTargets'] = $this->maxTargets;
             if ($volume) {
                 $result['cwd']['root'] = $volume->root();
@@ -1907,11 +1912,17 @@ class elFinder
                         $name = $dlres['prefix'] . '_Files';
                     }
                     $name .= '.' . $dlres['ext'];
-                    $uniqid = uniqid();
-                    $this->session->set('zipdl' . $uniqid, basename($path));
+                    $uniqid = bin2hex(random_bytes(24));
+                    $this->session->start();
+                    $tickets = array_filter($this->session->get('zipdlTickets', []), static fn ($ticket) => $ticket['expires'] > time());
+                    $tickets[$uniqid] = [
+                        'file' => basename($path), 'volume' => $volume->id(), 'expires' => time() + 7200,
+                        'name' => $name, 'mime' => $dlres['mime'],
+                    ];
+                    $this->session->set('zipdlTickets', $tickets)->close();
                     $result = array(
                         'zipdl' => array(
-                            'file' => $CriOS? basename($path) : $uniqid,
+                            'file' => $uniqid,
                             'name' => $name,
                             'mime' => $dlres['mime']
                         )
@@ -1933,32 +1944,37 @@ class elFinder
                     $CriOSinit = true;
                 }
             }
-            // data check
-            if (count($targets) !== 4 || ($volume = $this->volume($targets[0])) == false || !($file = $CriOS? $targets[1] : $this->session->get('zipdl' . $targets[1]))) {
+            if (count($targets) !== 4 || !($volume = $this->volume($targets[0])) || $volume->commandDisabled('zipdl')) {
                 return array('error' => 'File not found', 'header' => $h404, 'raw' => true);
             }
-            $path = $volume->getTempPath() . DIRECTORY_SEPARATOR . basename($file);
-            // remove session data of "zipdl..."
-            $this->session->remove('zipdl' . $targets[1]);
+            $this->session->start();
+            $tickets = $this->session->get('zipdlTickets', []);
+            $ticket = $tickets[$targets[1]] ?? null;
+            if (!$ticket || $ticket['volume'] !== $volume->id() || $ticket['expires'] <= time()) {
+                return array('error' => 'File not found', 'header' => $h404, 'raw' => true);
+            }
+            $path = $volume->getTempPath() . DIRECTORY_SEPARATOR . $ticket['file'];
+            if (is_link($path) || !is_file($path) || !($fp = fopen($path, 'rb'))) {
+                return array('error' => 'File not found', 'header' => $h404, 'raw' => true);
+            }
             if (!$CriOSinit) {
-                // register auto delete on shutdown
-                $GLOBALS['elFinderTempFiles'][$path] = true;
+                unset($tickets[$targets[1]]);
+                $this->session->set('zipdlTickets', $tickets);
+                register_shutdown_function(static function () use ($path) {
+                    if (is_file($path)) {
+                        unlink($path);
+                    }
+                });
             }
-            if ($volume->commandDisabled('zipdl')) {
-                return array('error' => 'File not found', 'header' => $h404, 'raw' => true);
-            }
-            if (!is_readable($path) || !is_writable($path)) {
-                return array('error' => 'File not found', 'header' => $h404, 'raw' => true);
-            }
-            // for HTTP headers
-            $name = $targets[2];
-            $mime = $targets[3];
+            $this->session->close();
+            $name = $ticket['name'];
+            $mime = $ticket['mime'];
 
             $filenameEncoded = rawurlencode($name);
             if (!str_contains($filenameEncoded, '%')) { // ASCII only
                 $filename = 'filename="' . $name . '"';
             } else {
-                $ua = $_SERVER['HTTP_USER_AGENT'];
+                $ua = $_SERVER['HTTP_USER_AGENT'] ?? '';
                 if (preg_match('/MSIE [4-8]/', $ua)) { // IE < 9 do not support RFC 6266 (RFC 2231/RFC 5987)
                     $filename = 'filename="' . $filenameEncoded . '"';
                 } elseif (!str_contains($ua, 'Chrome') && str_contains($ua, 'Safari') && preg_match('#Version/[3-5]#', $ua)) { // Safari < 6
@@ -1968,7 +1984,6 @@ class elFinder
                 }
             }
 
-            $fp = fopen($path, 'rb');
             $file = fstat($fp);
             $result = array(
                 'pointer' => $fp,
@@ -2013,23 +2028,31 @@ class elFinder
         if ($onetime) {
             $volume = null;
             $tmpdir = elFinder::$commonTempPath;
-            if (!$tmpdir || !is_file($tmpf = $tmpdir . DIRECTORY_SEPARATOR . 'ELF' . basename($target))) {
+            if (!$tmpdir || !preg_match('/^[a-f0-9]{64}$/D', $target) || !is_file($tmpf = $tmpdir . DIRECTORY_SEPARATOR . 'ELF' . basename($target))) {
                 return $a404;
             }
-            $GLOBALS['elFinderTempFiles'][$tmpf] = true;
-            if ($file = json_decode(file_get_contents($tmpf), true)) {
-                $src = $tmpdir . DIRECTORY_SEPARATOR . basename(base64_decode($file['file']));
-                if (!is_file($src) || !($fp = fopen($src, 'rb'))) {
-                    return $a404;
-                }
-                $GLOBALS['elFinderTempFiles'][$src] = true;
-                
-                unset($file['file']);
-                $file['read'] = true;
-                $file['size'] = filesize($src);
-            } else {
+            // Only the request that atomically claims the manifest may redeem it.
+            $claimed = $tmpf . '.claimed';
+            if (!rename($tmpf, $claimed)) {
                 return $a404;
             }
+            $GLOBALS['elFinderTempFiles'][$claimed] = true;
+            $file = json_decode(file_get_contents($claimed), true);
+            if (!is_array($file) || !isset($file['file'], $file['target'], $file['expires'])) {
+                return $a404;
+            }
+            $src = $tmpdir . DIRECTORY_SEPARATOR . basename($file['file']);
+            $GLOBALS['elFinderTempFiles'][$src] = true;
+            $owner = $this->volume($file['target']);
+            $current = $owner ? $owner->file($file['target']) : false;
+            if (!$owner || !$owner->getOption('onetimeUrl') || $owner->commandDisabled('file') || $owner->commandDisabled('url')
+                || empty($current['read']) || !empty($current['hidden']) || $file['expires'] <= time()
+                || is_link($src) || !is_file($src) || !($fp = fopen($src, 'rb'))) {
+                return $a404;
+            }
+            unset($file['file'], $file['expires'], $file['target']);
+            $file['read'] = true;
+            $file['size'] = filesize($src);
         } else {
             if (($volume = $this->volume($target)) == false) {
                 return $a404;
@@ -2571,7 +2594,14 @@ class elFinder
         if (!elFinder::$connectionFlagsPath || $_SERVER['REQUEST_METHOD'] === 'HEAD') {
             return;
         }
-        $flagFile = elFinder::$connectionFlagsPath . DIRECTORY_SEPARATOR . 'elfreq%s';
+        $this->session->start();
+        $namespace = $this->session->get('abortNamespace');
+        if (!$namespace) {
+            $namespace = bin2hex(random_bytes(16));
+            $this->session->set('abortNamespace', $namespace);
+        }
+        $this->session->close();
+        $flagFile = elFinder::$connectionFlagsPath . DIRECTORY_SEPARATOR . 'elfreq' . $namespace . '-%s';
         if (!empty($args['makeFile'])) {
             self::$abortCheckFile = sprintf($flagFile, self::filenameDecontaminate($args['makeFile']));
             touch(self::$abortCheckFile);
@@ -2679,7 +2709,7 @@ class elFinder
      * @rettval false  error
      * @author  Naoki Sawada
      **/
-    protected function get_remote_contents(&$url, $timeout = 30, $redirect_max = 5, $ua = 'Mozilla/5.0', $fp = null)
+    protected function get_remote_contents(&$url, $timeout = 30, $redirect_max = 5, $ua = 'Mozilla/5.0', $fp = null, $maxBytes = 67108864, $deadline = null)
     {
         $this->remoteContentHeaders = array();
         $this->remoteContentError = '';
@@ -2700,6 +2730,8 @@ class elFinder
                     return false;
                 }
             }
+            $info['maxBytes'] = $maxBytes;
+            $info['deadline'] = $deadline ?? microtime(true) + $timeout;
             return $this->curl_get_contents($url, $timeout, $redirect_max, $ua, $fp, $info);
         }
         return false;
@@ -2730,11 +2762,25 @@ class elFinder
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt($ch, CURLOPT_HEADER, false);
         curl_setopt($ch, CURLOPT_HEADERFUNCTION, array($this, 'curlHeader'));
-        if ($outfp) {
-            curl_setopt($ch, CURLOPT_FILE, $outfp);
-        } else {
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        $remaining = $info['maxBytes'];
+        $content = '';
+        $milliseconds = (int)(1000 * ($info['deadline'] - microtime(true)));
+        if ($milliseconds <= 0) {
+            return false;
         }
+        curl_setopt($ch, CURLOPT_TIMEOUT_MS, $milliseconds);
+        curl_setopt($ch, CURLOPT_WRITEFUNCTION, static function ($handle, $bytes) use ($outfp, &$remaining, &$content) {
+            $length = strlen($bytes);
+            if ($length > $remaining) {
+                return 0;
+            }
+            $remaining -= $length;
+            if ($outfp) {
+                return fwrite($outfp, $bytes);
+            }
+            $content .= $bytes;
+            return $length;
+        });
         curl_setopt($ch, CURLOPT_LOW_SPEED_LIMIT, 1);
         curl_setopt($ch, CURLOPT_LOW_SPEED_TIME, $timeout);
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
@@ -2749,14 +2795,17 @@ class elFinder
         curl_setopt($ch, CURLOPT_RESOLVE, array($info['host'] . ':' . $info['port'] . ':' . $info['ip']));
         $result = curl_exec($ch);
         $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        if ($http_code == 301 || $http_code == 302) {
+        if ($result !== false && ($http_code == 301 || $http_code == 302)) {
             $new_url = curl_getinfo($ch, CURLINFO_REDIRECT_URL);
             if (PHP_VERSION_ID < 80000) {
             } else {
                 unset($ch);
             }
             // Reapply the URL filter, protocol checks and credential removal on every hop.
-            return $this->get_remote_contents($new_url, $timeout, $redirect_max - 1, $ua, $outfp);
+            if ($outfp && (!ftruncate($outfp, 0) || !rewind($outfp))) {
+                return false;
+            }
+            return $this->get_remote_contents($new_url, $timeout, $redirect_max - 1, $ua, $outfp, $remaining, $info['deadline']);
         }
         if ($result === false) {
             if (PHP_VERSION_ID < 80000) {
@@ -2769,7 +2818,7 @@ class elFinder
         } else {
             unset($ch);
         }
-        return $outfp ?: $result;
+        return $outfp ?: $content;
     }
 
     /**
@@ -3219,11 +3268,46 @@ class elFinder
      */
     private function checkChunkedFile($tmpname, $chunk, $cid, $tempDir, $volume = null)
     {
+        $lockPath = $tempDir . DIRECTORY_SEPARATOR . '.elfinder-chunks.lock';
+        if (is_link($lockPath) || !($lock = fopen($lockPath, 'c+b'))) {
+            return [self::ERROR_UPLOAD_TEMP, false];
+        }
+        try {
+            if (!flock($lock, LOCK_EX)) {
+                return [self::ERROR_UPLOAD_TEMP, false];
+            }
+            return $this->storeChunk($tmpname, $chunk, $cid, $tempDir, $volume);
+        } finally {
+            fclose($lock);
+        }
+    }
+
+    private function chunkSpaceAvailable($tempDir, $additional)
+    {
+        $remaining = $this->chunkTempMaxBytes - $additional;
+        $entries = 0;
+        foreach (new FilesystemIterator($tempDir) as $entry) {
+            if (!preg_match('/^ELF[a-f0-9]{64}_/', $entry->getFilename())) {
+                continue;
+            }
+            if ($entry->isLink() || !$entry->isFile() || ++$entries >= 8192) {
+                return false;
+            }
+            $remaining -= $entry->getSize();
+            if ($remaining < 0) {
+                return false;
+            }
+        }
+        return $remaining >= 0;
+    }
+
+    private function storeChunk($tmpname, $chunk, $cid, $tempDir, $volume)
+    {
         if (preg_match('/^(.+)\.(\d+)_(\d+)\.part$/s', $chunk, $m)) {
             $fname = $m[1];
             $index = (int)$m[2];
             $last = (int)$m[3];
-            if ($index < 0 || $last < $index || (string)$index !== ltrim($m[2], '0') && $index !== 0
+            if ($last >= 4096 || $index < 0 || $last < $index || (string)$index !== ltrim($m[2], '0') && $index !== 0
                 || (string)$last !== ltrim($m[3], '0') && $last !== 0) {
                 return array(self::ERROR_UPLOAD_TEMP, false);
             }
@@ -3235,7 +3319,7 @@ class elFinder
                 }
                 return null;
             }
-            $range = isset($_POST['range']) ? trim($_POST['range']) : '';
+            $range = isset($_POST['range']) && is_string($_POST['range']) ? trim($_POST['range']) : '';
             $ranges = array();
             if ($range !== '') {
                 if (!preg_match('/^(\d+),(\d+),(\d+)$/', $range, $ranges)) {
@@ -3258,6 +3342,17 @@ class elFinder
                     return array(self::ERROR_UPLOAD_FILE_SIZE, false);
                 }
             }
+            clearstatcache();
+            // Reserve metadata growth and the peak space for legacy final assembly.
+            $growth = 128;
+            if ($ranges) {
+                $growth += is_file($base . '.part') ? 0 : $ranges[3];
+            } else {
+                $growth += filesize($tmpname);
+            }
+            if (!$this->chunkSpaceAvailable($tempDir, $growth)) {
+                return [self::ERROR_UPLOAD_FILE_SIZE, false];
+            }
             if (is_link($base) || is_link($base . '.part') || !($lock = fopen($base, 'c+b'))) {
                 return array(self::ERROR_UPLOAD_TEMP, false);
             }
@@ -3268,6 +3363,11 @@ class elFinder
             if (!is_array($state) || !isset($state['parts']) || !empty($state['complete']) || $state['last'] !== $last
                 || $state['mode'] !== ($range === '' ? 'legacy' : 'range') || ($range !== '' && $state['size'] !== $ranges[3])) {
                 flock($lock, LOCK_UN); fclose($lock); return array(self::ERROR_UPLOAD_TEMP, false);
+            }
+            if (!$ranges && !isset($state['parts'][$index]) && count($state['parts']) === $last
+                && !$this->chunkSpaceAvailable($tempDir, $state['size'] + 2.0 * filesize($tmpname) + 128)) {
+                fclose($lock);
+                return [self::ERROR_UPLOAD_FILE_SIZE, false];
             }
             $result = $this->writeUploadChunk($tmpname, $base, $index, $last, $ranges, $state, $volume);
             if (!isset($result[1]) || $result[1] !== false) {
@@ -3416,6 +3516,16 @@ class elFinder
             return array_merge(array('error' => $this->error(self::ERROR_UPLOAD, self::ERROR_TRGDIR_NOT_FOUND, '#' . $target)), $header);
         }
 
+        $dir = $volume->dir($target);
+        if ($volume->commandDisabled('upload') || empty($dir['write'])) {
+            return ['error' => $this->error(self::ERROR_PERM_DENIED)];
+        }
+        foreach ($paths as $destination) {
+            if ($destination !== '' && empty($volume->dir($destination)['write'])) {
+                return ['error' => $this->error(self::ERROR_PERM_DENIED)];
+            }
+        }
+
         // check $chunk
         if (str_contains($chunk, '/') || str_contains($chunk, '\\')) {
             return array('error' => $this->error(self::ERROR_UPLOAD));
@@ -3472,12 +3582,23 @@ class elFinder
                     $GLOBALS['elFinderTempFiles'][$tmpfname] = true;
 
                     $_name = '';
+                    $data = false;
                     // check is data:
                     if (str_starts_with($url, 'data:')) {
-                        [$data, $args['name'][$i]] = $this->parse_data_scheme($url, $extTable, $args);
+                        if (strlen($url) > 4.0 * $volume->getUploadMaxSize() + 256) {
+                            return ['error' => $this->error(self::ERROR_UPLOAD_FILE_SIZE)];
+                        }
+                        [$data, $imageName] = $this->parse_data_scheme($url, $extTable, $args);
+                        if (strlen($data) > $volume->getUploadMaxSize()) {
+                            return ['error' => $this->error(self::ERROR_UPLOAD_FILE_SIZE)];
+                        }
+                        if (!is_array($args['name'])) {
+                            $args['name'] = [];
+                        }
+                        $args['name'][$i] = $imageName;
                     } else {
                         $fp = fopen($tmpfname, 'wb');
-                        if ($data = $this->get_remote_contents($url, 30, 5, 'Mozilla/5.0', $fp)) {
+                        if ($fp && ($data = $this->get_remote_contents($url, 30, 5, 'Mozilla/5.0', $fp, $volume->getUploadMaxSize()))) {
                             // to check connection is aborted
                             try {
                                 elFinder::checkAborted();
@@ -3501,7 +3622,9 @@ class elFinder
                             if ($this->remoteContentError) {
                                 $urlUploadErrors[$this->remoteContentError] = true;
                             }
-                            fclose($fp);
+                            if ($fp) {
+                                fclose($fp);
+                            }
                             if (is_file($tmpfname) && unlink($tmpfname)) {
                                 unset($GLOBALS['elFinderTempFiles'][$tmpfname]);
                             }
@@ -3572,7 +3695,7 @@ class elFinder
                         if ($tmpname) {
                             if ($name === false) {
                                 preg_match('/^(.+)(\.\d+_(\d+))\.part$/s', $chunk, $m);
-                                $result['error'] = $this->error(self::ERROR_UPLOAD_FILE, $m[1], $tmpname);
+                                $result['error'] = $this->error(self::ERROR_UPLOAD_FILE, $m[1] ?? $chunk, $tmpname);
                                 $result['_chunkfailure'] = true;
                                 $this->uploadDebug = 'Upload error: ' . $tmpname;
                             } else if ($name) {
@@ -3663,6 +3786,12 @@ class elFinder
                     } else {
                         $hash = $volume->getHash($dir, $name);
                     }
+                    $previous = $volume->file($hash);
+                    if (!$previous || ($previous['phash'] ?? null) !== $_target || $previous['name'] !== $name) {
+                        $result['warning'] = $this->error(self::ERROR_PERM_DENIED);
+                        fclose($fp);
+                        continue;
+                    }
                     $rnres = $this->rename(array('target' => $hash, 'name' => $volume->uniqueName($dir, $name, $suffix, true, 0)));
                     if (!empty($rnres['error'])) {
                         $result['warning'] = $rnres['error'];
@@ -3677,7 +3806,9 @@ class elFinder
             }
             if (!$_target || ($file = $volume->upload($fp, $_target, $name, $tmpname, ($_target === $target) ? $hashes : array())) === false) {
                 $errors = array_merge($errors, $this->error(self::ERROR_UPLOAD_FILE, $name, $volume->error()));
-                fclose($fp);
+                if (is_resource($fp)) {
+                    fclose($fp);
+                }
                 if (!is_uploaded_file($tmpname) && unlink($tmpname)) {
                     unset($GLOBALS['elFinderTempFiles'][$tmpname]);
                 }
@@ -3979,13 +4110,16 @@ class elFinder
             return array('error' => $this->error(self::ERROR_SAVE, '#' . $target, self::ERROR_FILE_NOT_FOUND));
         }
 
+        if ($volume->commandDisabled('edit') || empty($file['write'])) {
+            return ['error' => $this->error(self::ERROR_PERM_DENIED)];
+        }
         $this->itemLock($target);
 
         if ($encoding === 'scheme') {
             if (preg_match('~^https?://~i', $args['content'])) {
                 /** @var resource $fp */
-                $fp = $this->get_remote_contents($args['content'], 30, 5, 'Mozilla/5.0', $volume->tmpfile());
-                if (!$fp) {
+                $fp = $volume->tmpfile();
+                if (!$fp || !$this->get_remote_contents($args['content'], 30, 5, 'Mozilla/5.0', $fp, $volume->getUploadMaxSize())) {
                     return array('error' => self::ERROR_SAVE, $args['content'], self::ERROR_FILE_NOT_FOUND);
                 }
                 $fmeta = stream_get_meta_data($fp);
@@ -4303,7 +4437,8 @@ class elFinder
     protected function url($args)
     {
         $target = $args['target'];
-        $options = $args['options'] ?? array();
+        $options = is_array($args['options'] ?? null) ? $args['options'] : [];
+        $options['share'] = true;
         if (($volume = $this->volume($target)) != false) {
             if (!$volume->commandDisabled('url')) {
                 $url = $volume->getContentUrl($target, $options);
@@ -4326,7 +4461,8 @@ class elFinder
     {
         $checkReg = '/[^a-zA-Z0-9;._-]/';
         $node = (isset($args['node']) && !preg_match($checkReg, $args['node'])) ? $args['node'] : '';
-        $json = (isset($args['json']) && json_decode($args['json'])) ? $args['json'] : '{}';
+        $data = json_decode($args['json'] ?? '{}');
+        $json = is_object($data) ? json_encode($data, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) : '{}';
         $bind = (isset($args['bind']) && !preg_match($checkReg, $args['bind'])) ? $args['bind'] : '';
         $done = (!empty($args['done']));
 
@@ -4346,7 +4482,7 @@ class elFinder
                 } else {
                     $trigger = $triggerdone = $triggerfail = '';
                 }
-                $origin = isset($_SERVER['HTTP_ORIGIN'])? str_replace('\'', '\\\'', $_SERVER['HTTP_ORIGIN']) : '*';
+                $origin = json_encode($this->callbackOrigin, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
                 $script .= '
 var go = function() {
     var w = window.opener || window.parent || window;
@@ -4371,10 +4507,10 @@ var go = function() {
             };
         }
     };
+    var data = ' . $json . ';
     try {
         var elf = w.document.getElementById(\'' . $node . '\').elfinder;
         if (elf) {
-            var data = ' . $json . ';
             if (data.error) {
                 ' . $triggerfail . '
                 elf.error(data.error);
@@ -4395,7 +4531,7 @@ var go = function() {
                 type: \'io.studio-42.github\',
                 bind: \'' . $bind . '\',
                 data: data
-            }), \'' . $origin . '\');
+            }), ' . $origin . ');
         } catch (err) {}
     }
     close();
@@ -5186,7 +5322,14 @@ var go = function() {
                 'https' => '443',
                 'ftp' => '21'
             );
+            if (!$url || empty($url['host']) || empty($url['scheme']) || isset($url['user']) || isset($url['pass'])
+                || preg_match('/[[:cntrl:]]/', $dlurl)) {
+                return false;
+            }
             $url['scheme'] = strtolower($url['scheme']);
+            if (!in_array($url['scheme'], ['http', 'https'], true)) {
+                return false;
+            }
             if (!isset($url['port']) && isset($ports[$url['scheme']])) {
                 $url['port'] = $ports[$url['scheme']];
             }
@@ -5196,7 +5339,7 @@ var go = function() {
             $cookies = array();
             if ($data['cookies']) {
                 foreach ($data['cookies'] as $d => $c) {
-                    if (str_contains($url['host'], $d)) {
+                    if (strcasecmp($url['host'], $d) === 0) {
                         $cookies[] = $c;
                     }
                 }
@@ -5221,7 +5364,8 @@ var go = function() {
             }
 
             $sends = array();
-            $sends[] = "$method {$url['path']}{$query} HTTP/1.1";
+            $requestPath = $url['path'] ?? '/';
+            $sends[] = "$method {$requestPath}{$query} HTTP/1.1";
             $sends[] = "Host: {$url['host']}";
             foreach ($headers as $header) {
                 $sends[] = trim($header, "\r\n");
@@ -5262,6 +5406,19 @@ var go = function() {
                 }
             }
             if ($data['url']) {
+                $next = parse_url($data['url']);
+                if (!$next || empty($next['scheme']) || empty($next['host'])
+                    || ($url['scheme'] === 'https' && strtolower($next['scheme']) !== 'https')) {
+                    fclose($stream);
+                    return false;
+                }
+                $port = $next['port'] ?? ($ports[strtolower($next['scheme'])] ?? null);
+                if (strcasecmp($url['host'], $next['host']) !== 0 || strcasecmp($url['scheme'], $next['scheme']) !== 0
+                    || (int)$url['port'] !== (int)$port) {
+                    $data['headers'] = [];
+                    $data['postData'] = [];
+                    $data['cookies'] = [];
+                }
                 ++$data['cnt'];
                 fclose($stream);
 
@@ -5302,10 +5459,14 @@ var go = function() {
      */
     public static function curlExec($curl, $options = array(), $headers = array(), $postData = array())
     {
-        $followLocation = (!ini_get('safe_mode') && !ini_get('open_basedir'));
-        if ($followLocation) {
-            curl_setopt($curl, CURLOPT_FOLLOWLOCATION, true);
+        // Only download calls explicitly enable following redirects.
+        curl_setopt($curl, CURLOPT_FOLLOWLOCATION, false);
+        if (defined('CURLOPT_REDIR_PROTOCOLS_STR')) {
+            curl_setopt($curl, CURLOPT_REDIR_PROTOCOLS_STR, 'https');
+        } else {
+            curl_setopt($curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS);
         }
+        curl_setopt($curl, CURLOPT_UNRESTRICTED_AUTH, false);
 
         if ($options) {
             curl_setopt_array($curl, $options);
@@ -5317,12 +5478,10 @@ var go = function() {
 
         $result = curl_exec($curl);
 
-        if (!$followLocation && $redirect = curl_getinfo($curl, CURLINFO_REDIRECT_URL)) {
-            if ($stream = self::getStreamByUrl(array('target' => $redirect, 'headers' => $headers, 'postData' => $postData))) {
-                $result = stream_get_contents($stream);
-            }
+        $status = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+        if ($status >= 300 && $status < 400) {
+            throw new Exception('Unexpected redirect from storage provider');
         }
-
         if ($result === false) {
             if (curl_errno($curl)) {
                 throw new \Exception('curl_exec() failed: ' . curl_error($curl));

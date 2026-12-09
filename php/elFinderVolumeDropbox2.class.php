@@ -875,6 +875,13 @@ class elFinderVolumeDropbox2 extends elFinderVolumeDriver
      */
     public function getContentUrl($hash, $options = [])
     {
+        $file = $this->file($hash);
+        if (empty($file['read']) || !empty($file['hidden'])) {
+            return false;
+        }
+        if (!$this->options['allowSharing'] || empty($options['share'])) {
+            return parent::getContentUrl($hash, $options);
+        }
         if (!empty($options['onetime']) && $this->options['onetimeUrl']) {
             return parent::getContentUrl($hash, $options);
         }
@@ -919,22 +926,6 @@ class elFinderVolumeDropbox2 extends elFinderVolumeDriver
         }
 
         return false;
-    }
-
-    /**
-     * Return debug info for client.
-     *
-     * @return array
-     **/
-    public function debug()
-    {
-        $res = parent::debug();
-        if (!empty($this->options['netkey']) && isset($this->options['tokens']) && !empty($this->options['tokens']['uid'])) {
-            $res['Dropbox uid'] = $this->options['tokens']['uid'];
-            $res['access_token'] = $this->options['tokens']['access_token'];
-        }
-
-        return $res;
     }
 
     /*********************** paths/urls *************************/
@@ -1025,9 +1016,11 @@ class elFinderVolumeDropbox2 extends elFinderVolumeDriver
     {
         if ($path === '/') {
             return $this->root;
-        } else {
-            return $this->_joinPath($this->root, $path);
         }
+        if (!is_string($path) || preg_match('~(?:^|/)[.]{1,2}(?:/|$)|[[:cntrl:]]~', $path)) {
+            return false;
+        }
+        return $this->_joinPath($this->root, ltrim($path, '/'));
     }
 
     /**

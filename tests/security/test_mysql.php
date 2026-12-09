@@ -42,4 +42,14 @@ $tests['ordinary in-root mkdir and quoted filenames still work'] = function () u
     securityAssert((bool)$directory && $directory['mime'] === 'directory', 'Quoted mkdir failed');
     securityAssert((bool)$volume->rename($directory['hash'], 'renamed'), 'In-root rename failed');
 };
+$tests['replacement retains MySQL row identity and access policy'] = function () use ($volume, $db, $temporary) {
+    $path = $temporary . '/update.txt';
+    file_put_contents($path, 'replacement text');
+    $fp = fopen($path, 'rb');
+    $result = $volume->upload($fp, securityHash($volume, '2'), 'allowed.txt', $path);
+    fclose($fp);
+    securityAssert($result && $result['hash'] === securityHash($volume, '3'), 'Replacement changed identity');
+    $row = $db->query('SELECT content,`read`,`write`,locked FROM elfinder_file WHERE id=3')->fetch_assoc();
+    securityAssert($row === ['content'=>'replacement text', 'read'=>'1', 'write'=>'1', 'locked'=>'0'], 'Wrong contents or ACL');
+};
 exit(securityRunTests($tests));
