@@ -22,7 +22,5 @@ php/connector.minimal.php
 /.rector-cache/
 .serena
 .claude
-/PHP85_MIGRATION.md
-/SECURITY_INTEGRATION.md
 /security-audit-matrix.md
 /security-review.md

@@ -11,8 +11,6 @@ jobs:
   migration:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      PHP_BINARY: php
     steps:
       - uses: actions/checkout@v7
       - uses: shivammathur/setup-php@v2
@@ -21,6 +19,8 @@ jobs:
           extensions: curl, fileinfo, gd, mbstring, mysqli, zip, intl, ftp
           coverage: none
           tools: composer:v2
+      - name: Export the PHP CLI path
+        run: php -r 'echo "PHP_BINARY=", PHP_BINARY, PHP_EOL;' >> "$GITHUB_ENV"
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
