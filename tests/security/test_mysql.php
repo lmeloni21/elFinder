@@ -42,6 +42,31 @@ $tests['ordinary in-root mkdir and quoted filenames still work'] = function () u
     securityAssert((bool)$directory && $directory['mime'] === 'directory', 'Quoted mkdir failed');
     securityAssert((bool)$volume->rename($directory['hash'], 'renamed'), 'In-root rename failed');
 };
+$tests['MySQL archive stores a readable ZIP with zero image dimensions in strict mode'] = function () use ($volume, $db, $temporary) {
+    $result = $volume->archive([securityHash($volume, '3')], 'application/zip', 'export.zip');
+    securityAssert((bool)$result, 'MySQL archive creation failed: ' . json_encode([$volume->error(), elFinder::$phpErrors]));
+    $row = $db->query("SELECT width,height FROM elfinder_file WHERE parent_id=2 AND name='export.zip'")->fetch_assoc();
+    securityAssert($row === ['width' => 0, 'height' => 0], 'ZIP image dimensions must both be zero');
+    $path = $temporary . '/export.zip';
+    file_put_contents($path, $volume->getContents($result['hash']));
+    $zip = new ZipArchive();
+    securityAssert($zip->open($path) === true, 'Stored archive is not a readable ZIP');
+    try {
+        securityAssert($zip->getFromName('allowed.txt') === 'allowed', 'Stored ZIP is missing the expected file contents');
+    } finally {
+        $zip->close();
+    }
+};
+$tests['MySQL image upload preserves its dimensions'] = function () use ($volume, $db, $temporary) {
+    $path = $temporary . '/image.png';
+    imagepng(imagecreatetruecolor(11, 7), $path);
+    $fp = fopen($path, 'rb');
+    $result = $volume->upload($fp, securityHash($volume, '2'), 'image.png', $path);
+    fclose($fp);
+    securityAssert((bool)$result, 'Image upload failed');
+    $row = $db->query("SELECT width,height FROM elfinder_file WHERE parent_id=2 AND name='image.png'")->fetch_assoc();
+    securityAssert($row === ['width' => 11, 'height' => 7], 'Image dimensions were not preserved');
+};
 $tests['replacement retains MySQL row identity and access policy'] = function () use ($volume, $db, $temporary) {
     $path = $temporary . '/update.txt';
     file_put_contents($path, 'replacement text');

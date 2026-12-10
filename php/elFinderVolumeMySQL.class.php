@@ -997,14 +997,16 @@ class elFinderVolumeMySQL extends elFinderVolumeDriver
             return false;
         }
         $time = time();
+        $width = $stat['width'] ?? 0;
+        $height = $stat['height'] ?? 0;
         if ($existing === null) {
             $stmt = $this->db->prepare('INSERT INTO ' . $this->tbf
                 . ' (content,size,mtime,mime,width,height,parent_id,name) VALUES (?,?,?,?,?,?,?,?)');
-            $stmt->bind_param('siisiiis', $data, $stat['size'], $time, $stat['mime'], $stat['width'], $stat['height'], $parent, $name);
+            $stmt->bind_param('siisiiis', $data, $stat['size'], $time, $stat['mime'], $width, $height, $parent, $name);
         } else {
             $stmt = $this->db->prepare('UPDATE ' . $this->tbf
                 . " SET content=?,size=?,mtime=?,mime=?,width=?,height=? WHERE parent_id=? AND name=? AND id=? AND `write`='1' AND locked='0' AND hidden='0'");
-            $stmt->bind_param('siisiiisi', $data, $stat['size'], $time, $stat['mime'], $stat['width'], $stat['height'], $parent, $name, $existing);
+            $stmt->bind_param('siisiiisi', $data, $stat['size'], $time, $stat['mime'], $width, $height, $parent, $name, $existing);
         }
         try {
             if (!$this->execute($stmt)) {

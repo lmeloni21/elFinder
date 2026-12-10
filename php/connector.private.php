@@ -23,7 +23,10 @@ function elFinderPrivateOptions(): array
 
     $userKey = hash('sha256', $user);
     $home = $base . DIRECTORY_SEPARATOR . $userKey;
-    foreach ([$home, "$home/files", "$home/trash", "$home/tmp"] as $path) {
+    $files = $home . DIRECTORY_SEPARATOR . 'files';
+    $trash = $home . DIRECTORY_SEPARATOR . 'trash';
+    $tmp = $home . DIRECTORY_SEPARATOR . 'tmp';
+    foreach ([$home, $files, $trash, $tmp] as $path) {
         if ((!is_dir($path) && !@mkdir($path, 0700) && !is_dir($path))
             || is_link($path) || !is_writable($path) || realpath($path) !== $path
             || (DIRECTORY_SEPARATOR === '/' && (fileperms($path) & 0077) !== 0)) {
@@ -33,8 +36,8 @@ function elFinderPrivateOptions(): array
     }
 
     $volume = [
-        'URL' => '', 'tmbURL' => '', 'tmbPath' => '', 'tmpPath' => "$home/tmp",
-        'quarantine' => "$home/tmp", 'followSymLinks' => false,
+        'URL' => '', 'tmbURL' => '', 'tmbPath' => '', 'substituteImg' => false,
+        'tmpPath' => $tmp, 'quarantine' => $tmp, 'followSymLinks' => false,
         'dirMode' => 0700, 'fileMode' => 0600, 'uploadMaxSize' => '16M',
         'cacheHeaders' => ['Cache-Control: private, no-store', 'Expires:', 'Pragma:'],
         'onetimeUrl' => false, 'uploadDeny' => ['all'],
@@ -46,12 +49,12 @@ function elFinderPrivateOptions(): array
     ];
     return [
         'sessionCacheKey' => 'elfinder_' . $userKey, 'netVolumesSessionKey' => 'elfinder_net_' . $userKey,
-        'commonTempPath' => "$home/tmp", 'connectionFlagsPath' => "$home/tmp",
+        'commonTempPath' => $tmp, 'connectionFlagsPath' => $tmp,
         'disabledCommands' => ['callback', 'netmount', 'editor'],
         'urlUploadFilter' => static fn () => false,
         'roots' => [
-            ['driver' => 'LocalFileSystem', 'path' => "$home/files", 'trashHash' => 't1_Lw'] + $volume,
-            ['driver' => 'Trash', 'id' => '1', 'path' => "$home/trash"] + $volume,
+            ['driver' => 'LocalFileSystem', 'path' => $files, 'trashHash' => 't1_Lw'] + $volume,
+            ['driver' => 'Trash', 'id' => '1', 'path' => $trash] + $volume,
         ],
     ];
 }

@@ -1057,7 +1057,7 @@ class elFinderVolumeLocalFileSystem extends elFinderVolumeDriver
             if (!chmod($stage, $mode)) {
                 return false;
             }
-            if (!empty($this->options['keepTimestamp']['upload']) && ($info = fstat($fp))) {
+            if (isset($this->options['keepTimestamp']['upload']) && ($info = fstat($fp))) {
                 touch($stage, $info['mtime']);
             }
             // link() atomically reserves a new name. rename() replaces an approved file.

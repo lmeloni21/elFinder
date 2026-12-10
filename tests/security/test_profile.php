@@ -66,4 +66,40 @@ $tests['chunk reservation counts separate unfinished files in one temporary dire
     securityAssert($result === [elFinder::ERROR_UPLOAD_FILE_SIZE, false], 'Aggregate quota was not enforced');
     unset($_POST['range']);
 };
+$tests['private dim returns dimensions without writing substitute thumbnails'] = function () use ($fixture) {
+    $connectorDir = "$fixture/www/php";
+    $legacy = "$fixture/www/files/.tmb";
+    mkdir($connectorDir, 0700);
+    mkdir($legacy, 0700, true);
+    securityAssert(is_writable($legacy), 'Legacy thumbnail directory must be writable');
+
+    $_SERVER['REMOTE_USER'] = 'alpha';
+    $options = elFinderPrivateOptions();
+    $options['session'] = new SecurityTestSession();
+    $options['roots'][0]['id'] = 'private';
+    imagepng(imagecreatetruecolor(32, 24), $options['roots'][0]['path'] . '/image.png');
+
+    $cwd = getcwd();
+    $server = $_SERVER;
+    [$tmpLinkPath, $tmpLinkUrl] = [elFinder::$tmpLinkPath, elFinder::$tmpLinkUrl];
+    chdir($connectorDir);
+    try {
+        $_SERVER['REQUEST_URI'] = '/php/connector.php';
+        $_SERVER['SERVER_NAME'] = 'localhost';
+        $_SERVER['SERVER_PORT'] = '80';
+        $finder = new elFinder($options);
+        $volume = $finder->getVolume('lprivate_Lw');
+        $trash = $finder->getVolume('t1_Lw');
+        securityAssert($volume && $trash, 'Both private volumes must mount');
+        $result = $finder->exec('dim', ['target' => securityHash($volume, 'image.png'), 'substitute' => '16']);
+        securityAssert(($result['dim'] ?? null) === '32x24', 'Wrong image dimensions');
+        securityAssert(!array_key_exists('url', $result), 'Private dim returned a substitute URL');
+        securityAssert(scandir($legacy) === ['.', '..'], 'Private dim wrote into the legacy thumbnail directory');
+        securityAssert($trash->getOption('substituteImg') === false, 'Trash must disable substitute thumbnails');
+    } finally {
+        chdir($cwd);
+        $_SERVER = $server;
+        [elFinder::$tmpLinkPath, elFinder::$tmpLinkUrl] = [$tmpLinkPath, $tmpLinkUrl];
+    }
+};
 exit(securityRunTests($tests));

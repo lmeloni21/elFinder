@@ -3802,6 +3802,7 @@ class elFinder
                         }
                         continue;
                     }
+                    unset($hashes[$name]);
                 }
             }
             if (!$_target || ($file = $volume->upload($fp, $_target, $name, $tmpname, ($_target === $target) ? $hashes : array())) === false) {
