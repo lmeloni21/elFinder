@@ -24,6 +24,19 @@ $tests['private template separates users, sessions, temporary data and trash'] =
     $trash = $finder->getVolume('t1_Lw');
     securityAssert($trash && $trash->commandDisabled('upload') && $trash->commandDisabled('zipdl'), 'Unexpected trash commands');
 };
+$tests['private profile prevents caching authenticated downloads'] = function () {
+    $_SERVER['REMOTE_USER'] = 'alpha';
+    $options = elFinderPrivateOptions();
+    $options['session'] = new SecurityTestSession();
+    $options['roots'][0]['id'] = 'private';
+    file_put_contents($options['roots'][0]['path'] . '/document.txt', 'private document');
+    $finder = new elFinder($options);
+    $volume = $finder->getVolume('lprivate_Lw');
+    $result = $finder->exec('file', ['target' => securityHash($volume, 'document.txt'), 'download' => '1', 'cpath' => '']);
+    securityAssert(!empty($result['pointer']), 'Authorized download must succeed');
+    fclose($result['pointer']);
+    securityAssert(in_array('Cache-Control: private, no-store', $result['header'], true), 'Private download can be cached');
+};
 class SecurityObjectAncestry extends elFinderVolumeBox
 {
     public function resolve($path) {

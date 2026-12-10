@@ -36,6 +36,7 @@ function elFinderPrivateOptions(): array
         'URL' => '', 'tmbURL' => '', 'tmbPath' => '', 'tmpPath' => "$home/tmp",
         'quarantine' => "$home/tmp", 'followSymLinks' => false,
         'dirMode' => 0700, 'fileMode' => 0600, 'uploadMaxSize' => '16M',
+        'cacheHeaders' => ['Cache-Control: private, no-store', 'Expires:', 'Pragma:'],
         'onetimeUrl' => false, 'uploadDeny' => ['all'],
         'uploadAllow' => ['text/plain', 'image/jpeg', 'image/png', 'image/gif', 'image/x-icon', 'image/x-ms-bmp'],
         'uploadOrder' => ['deny', 'allow'],
