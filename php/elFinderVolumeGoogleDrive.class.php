@@ -417,8 +417,8 @@ class elFinderVolumeGoogleDrive extends elFinderVolumeDriver
         }
         $res = [];
         if ($root) {
-            if ($this->root === '/' || str_starts_with('/' . $path, $this->root)) {
-                $res = [(!str_contains($path, '/')) ? '/' : ('/' . $path)];
+            if ($this->root === '/' || ('/' . $path === $this->root || str_starts_with('/' . $path, $this->root . '/'))) {
+                $res = ['/' . ltrim($path, '/')];
             }
         } else {
             foreach ($this->parents[$pid] as $p) {
@@ -1181,6 +1181,9 @@ class elFinderVolumeGoogleDrive extends elFinderVolumeDriver
                         $paths = $this->_gd_getMountPaths($parent);
                         foreach ($paths as $path) {
                             $path = ($path === '') ? '/' : (rtrim($path, '/') . '/');
+                            if (!$this->_abspath($path . $raw->id)) {
+                                continue;
+                            }
                             if (!isset($this->cache[$path . $raw->id])) {
                                 $stat = $this->updateCache($path . $raw->id, $stat);
                             } else {
@@ -1382,6 +1385,13 @@ class elFinderVolumeGoogleDrive extends elFinderVolumeDriver
      */
     public function getContentUrl($hash, $options = [])
     {
+        $file = $this->file($hash);
+        if (empty($file['read']) || !empty($file['hidden'])) {
+            return false;
+        }
+        if (!$this->options['allowSharing'] || empty($options['share'])) {
+            return parent::getContentUrl($hash, $options);
+        }
         if (!empty($options['onetime']) && $this->options['onetimeUrl']) {
             return parent::getContentUrl($hash, $options);
         }
@@ -1403,21 +1413,6 @@ class elFinderVolumeGoogleDrive extends elFinderVolumeDriver
         }
 
         return false;
-    }
-
-    /**
-     * Return debug info for client.
-     *
-     * @return array
-     **/
-    public function debug()
-    {
-        $res = parent::debug();
-        if (!empty($this->options['netkey']) && empty($this->options['refresh_token']) && $this->options['access_token'] && isset($this->options['access_token']['refresh_token'])) {
-            $res['refresh_token'] = $this->options['access_token']['refresh_token'];
-        }
-
-        return $res;
     }
 
     /*********************** paths/urls *************************/
@@ -1507,7 +1502,10 @@ class elFinderVolumeGoogleDrive extends elFinderVolumeDriver
      **/
     protected function _abspath($path)
     {
-        return $path;
+        return $this->checkedObjectPath($path, function ($item) {
+            $raw = $this->_gd_getFile($item, 'id,parents');
+            return $raw ? (array)$raw->getParents() : [];
+        });
     }
 
     /**

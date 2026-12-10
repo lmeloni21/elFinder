@@ -19,10 +19,10 @@ for (const variant of ['full', 'minimal']) {
   for (const suffix of ['full', 'min']) {
     const file = path.join(directory, 'js', `${stem}.${suffix}.js`);
     const source = fs.readFileSync(file, 'utf8');
-    if (source.length < 1000 || source.includes('undefined\n')) throw new Error(`Invalid build: ${file}`);
+    if (source.length < 1000 || /^\s*undefined\s*$/m.test(source)) throw new Error(`Invalid build: ${file}`);
     new vm.Script(source, { filename: file });
   }
-  for (const file of ['php/elFinder.class.php', 'php/elFinderConnector.class.php', 'SECURITY_INTEGRATION.md', 'PHP85_MIGRATION.md']) {
+  for (const file of ['php/elFinder.class.php', 'php/elFinderConnector.class.php', 'php/connector.private.php', 'SECURITY_INTEGRATION.md', 'PHP85_MIGRATION.md']) {
     if (!fs.existsSync(path.join(directory, file))) throw new Error(`Missing distribution file: ${file}`);
   }
   console.log(`PASS ${variant} build, full/minified JavaScript syntax and required distribution files`);

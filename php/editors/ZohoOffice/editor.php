@@ -90,33 +90,20 @@ class elFinderEditorZohoOffice extends elFinderEditor
             $fp = $cfile = null;
             $hash = $this->args['target'];
             /** @var elFinderVolumeDriver $srcVol */
-            if (($srcVol = $this->elfinder->getVolume($hash)) && ($file = $srcVol->file($hash))) {
+            if (($srcVol = $this->elfinder->getVolume($hash)) && ($file = $srcVol->file($hash)) && !empty($file['read']) && empty($file['hidden'])) {
                 $cdata = empty($this->args['cdata']) ? '' : $this->args['cdata'];
-                $cookie = $this->elfinder->getFetchCookieFile();
-                $save = false;
-                $ch = curl_init();
-                $conUrl = elFinder::getConnectorUrl();
-                curl_setopt($ch, CURLOPT_URL, $conUrl . (str_contains($conUrl, '?')? '&' : '?') . 'cmd=editor&name=' . $this->myName . '&method=chk&args[target]=' . rawurlencode($hash) . $cdata);
-                curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-                if ($cookie) {
-                    curl_setopt($ch, CURLOPT_COOKIEJAR, $cookie);
-                    curl_setopt($ch, CURLOPT_COOKIEFILE, $cookie);
-                }
-                $res = curl_exec($ch);
-                if (PHP_VERSION_ID < 80000) {
-                } else {
-                    unset($ch);
-                }
-                if ($res) {
-                    if ($data = json_decode($res, true)) {
-                        $save = !empty($data['cansave']);
-                    }
-                }
+                $save = !empty($file['write']) && !$srcVol->commandDisabled('edit');
 
                 if ($size = $file['size']) {
                     $src = $srcVol->open($hash);
-                    $fp = tmpfile();
-                    stream_copy_to_stream($src, $fp);
+                    if (!$src) {
+                        return array('error' => elFinder::ERROR_PERM_DENIED);
+                    }
+                    $fp = $srcVol->tmpfile();
+                    if (!$fp || $size > $srcVol->getUploadMaxSize() || stream_copy_to_stream($src, $fp, $size + 1) !== (int)$size) {
+                        $srcVol->close($src, $hash);
+                        return ['error' => elFinder::ERROR_UPLOAD_FILE_SIZE];
+                    }
                     $srcVol->close($src, $hash);
                     $info = stream_get_meta_data($fp);
                     if ($info && !empty($info['uri'])) {
@@ -235,21 +222,22 @@ class elFinderEditorZohoOffice extends elFinderEditor
         }
 
         $tmpName = $_FILES['content']['tmp_name'] ?? '';
-        if (!$tmpName || !is_uploaded_file($tmpName) && !is_file($tmpName)) {
+        if (!is_string($tmpName) || $tmpName === '' || !is_file($tmpName)) {
             return array('raw' => true, 'error' => '', 'header' => 'HTTP/1.1 500 Internal Server Error');
         }
 
+        $hash = $state['hash'];
+        $volume = $this->elfinder->getVolume($hash);
+        if (!$volume || filesize($tmpName) > $volume->getUploadMaxSize()) {
+            return array('raw' => true, 'error' => '', 'header' => 'HTTP/1.1 413 Content Too Large');
+        }
         $content = file_get_contents($tmpName);
         if ($content === false) {
             return array('raw' => true, 'error' => '', 'header' => 'HTTP/1.1 500 Internal Server Error');
         }
 
-        $hash = $state['hash'];
-        /** @var elFinderVolumeDriver $volume */
-        if ($volume = $this->elfinder->getVolume($hash)) {
-            if ($volume->putContents($hash, $content)) {
-                return array('raw' => true, 'error' => '', 'header' => 'HTTP/1.1 200 OK');
-            }
+        if ($volume->putContents($hash, $content)) {
+            return array('raw' => true, 'error' => '', 'header' => 'HTTP/1.1 200 OK');
         }
 
         return array('raw' => true, 'error' => '', 'header' => 'HTTP/1.1 500 Internal Server Error');
@@ -262,7 +250,7 @@ class elFinderEditorZohoOffice extends elFinderEditor
         /** @var elFinderVolumeDriver $volume */
         if ($volume = $this->elfinder->getVolume($hash)) {
             if ($file = $volume->file($hash)) {
-                $res = (bool)$file['write'];
+                $res = !empty($file['read']) && !empty($file['write']) && empty($file['hidden']) && !$volume->commandDisabled('edit');
             }
         }
         return array('cansave' => $res);

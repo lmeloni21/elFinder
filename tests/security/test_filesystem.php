@@ -186,4 +186,55 @@ $tests['a root configured through a symlink remains usable'] = function () use (
     securityAssert($volume->getContents(securityHash($volume, 'inside/normal.txt')) === 'inside content', 'Symlinked root could not read its file');
 };
 
+$tests['failed replacement preserves original bytes and mode'] = function () use ($volume, $root, $rootHash) {
+    $destination = $root . '/replace.txt';
+    file_put_contents($destination, 'original');
+    chmod($destination, 0600);
+    $source = $root . '/inside/normal.txt';
+    $short = fopen('php://temp', 'w+b');
+    securityAssert($volume->upload($short, $rootHash, 'replace.txt', $source) === false, 'Incomplete stream accepted');
+    fclose($short);
+    securityAssert(file_get_contents($destination) === 'original', 'Failed upload changed original');
+    $full = fopen($source, 'rb');
+    securityAssert((bool)$volume->upload($full, $rootHash, 'replace.txt', $source), 'Authorized replacement failed');
+    fclose($full);
+    securityAssert(file_get_contents($destination) === file_get_contents($source) && (fileperms($destination) & 0777) === 0600, 'Contents or mode mismatch');
+};
+$tests['upload with client backup fields saves the old and new contents'] = function () use ($finder, $volume, $fixture, $root, $rootHash) {
+    $name = 'report.txt';
+    $source = $fixture . '/incoming.txt';
+    file_put_contents($root . '/' . $name, 'old report');
+    file_put_contents($source, 'new report');
+    $args = [
+        'target' => $rootHash,
+        'FILES' => ['upload' => ['name' => [$name], 'tmp_name' => [$source], 'error' => [UPLOAD_ERR_OK]]],
+        'renames' => [$name],
+        'hashes' => [securityHash($volume, $name) => $name],
+        'suffix' => '~',
+    ] + array_fill_keys(array_keys($finder->commandArgsList('upload')), '');
+    $result = $finder->exec('upload', $args);
+    securityAssert(!isset($result['error']) && !isset($result['warning']), 'Backup upload failed: ' . json_encode($result));
+    securityAssert(file_get_contents($root . '/' . $name) === 'new report', 'Original name must contain the new contents');
+    securityAssert(file_get_contents($root . '/report~.txt') === 'old report', 'Backup must contain the old contents');
+};
+$tests['upload preserves the source timestamp when upload is the first keepTimestamp option'] = function () use ($fixture) {
+    $destination = $fixture . '/timestamp';
+    mkdir($destination);
+    $finder = new elFinder([
+        'session' => new SecurityTestSession(), 'commonTempPath' => $fixture, 'connectionFlagsPath' => $fixture,
+        'roots' => [['driver' => 'LocalFileSystem', 'path' => $destination, 'id' => 'timestamp',
+            'tmbPath' => '', 'keepTimestamp' => ['upload']]],
+    ]);
+    $volume = $finder->getVolume('ltimestamp_');
+    securityAssert($volume !== false, 'Timestamp fixture volume must mount');
+    $source = $fixture . '/dated.txt';
+    $mtime = 946684800;
+    file_put_contents($source, 'dated contents');
+    securityAssert(touch($source, $mtime), 'Cannot set source timestamp');
+    $fp = fopen($source, 'rb');
+    $result = $volume->upload($fp, securityHash($volume, '/'), 'dated.txt', $source);
+    fclose($fp);
+    securityAssert((bool)$result, 'Timestamp fixture upload failed');
+    securityAssert(filemtime($destination . '/dated.txt') === $mtime, 'Upload changed the source timestamp');
+};
 exit(securityRunTests($tests));

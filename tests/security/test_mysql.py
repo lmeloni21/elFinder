@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix='elfinder-mysql-') as temporary:
         ['mariadbd', '--no-defaults', '--datadir=' + str(data), '--socket=' + str(socket),
          '--skip-networking', '--pid-file=' + str(directory / 'mysql.pid'),
          '--log-error=' + str(directory / 'mysql.log'), '--innodb-buffer-pool-size=32M',
-         '--skip-log-bin', '--max-connections=10'],
+         '--skip-log-bin', '--max-connections=10', '--sql-mode=STRICT_ALL_TABLES'],
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
     )
     try:

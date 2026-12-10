@@ -74,6 +74,7 @@ class elFinderConnector
      */
     protected static $csrfProtectedCmds = array(
         'archive' => true,
+        'callback' => true,
         'chmod' => true,
         'duplicate' => true,
         'extract' => true,
@@ -85,6 +86,8 @@ class elFinderConnector
         'rename' => true,
         'resize' => true,
         'rm' => true,
+        'url' => true,
+        'abort' => true,
         'upload' => true
     );
 
@@ -306,31 +309,19 @@ class elFinderConnector
     {
         $isPost = $this->reqMethod === 'POST';
         $src = $isPost ? array_merge($_GET, $_POST) : $_GET;
-        $maxInputVars = (!$src || isset($src['targets'])) ? ini_get('max_input_vars') : null;
-        if ((!$src || $maxInputVars) && $rawPostData = file_get_contents('php://input')) {
-            // for max_input_vars and supports IE XDomainRequest()
-            $parts = explode('&', $rawPostData);
-            if (!$src || $maxInputVars < count($parts)) {
-                $src = array();
-                foreach ($parts as $part) {
-                    [$key, $value] = array_pad(explode('=', $part), 2, '');
-                    $key = rawurldecode($key);
-                    if (preg_match('/^(.+?)\[([^\[\]]*)\]$/', $key, $m)) {
-                        $key = $m[1];
-                        $idx = $m[2];
-                        $src[$key] ??= array();
-                        if ($idx) {
-                            $src[$key][$idx] = rawurldecode($value);
-                        } else {
-                            $src[$key][] = rawurldecode($value);
-                        }
-                    } else {
-                        $src[$key] = rawurldecode($value);
-                    }
-                }
-                $_POST = $this->input_filter($src);
-                $_REQUEST = $this->input_filter(array_merge_recursive($src, $_REQUEST));
+        $maxInputVars = (int)ini_get('max_input_vars');
+        // Keep support for legacy text/plain forms within the native form limits.
+        if ($isPost && !$_POST && strtolower(trim(explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0])) === 'text/plain') {
+            $body = file_get_contents('php://input', false, null, 0, 1048577);
+            if ($body === false || strlen($body) > 1048576 || ($maxInputVars > 0 && substr_count($body, '&') + 1 >= $maxInputVars)) {
+                $this->output(['error' => $this->elFinder->error(elFinder::ERROR_INV_PARAMS)]);
             }
+            parse_str($body, $_POST);
+            $src = array_merge($_GET, $_POST);
+        }
+        // A form at the parser limit may have lost trailing fields. Refuse partial dispatch.
+        if ($maxInputVars > 0 && (count($_POST, COUNT_RECURSIVE) >= $maxInputVars || count($_GET, COUNT_RECURSIVE) >= $maxInputVars)) {
+            $this->output(['error' => $this->elFinder->error(elFinder::ERROR_INV_PARAMS)]);
         }
 
         // PHP 8 throws TypeError for array keys/count() on malformed request types.
@@ -352,7 +343,7 @@ class elFinderConnector
         }
 
         if (!$this->elFinder->loaded()) {
-            $this->output(array('error' => $this->elFinder->error(elFinder::ERROR_CONF, elFinder::ERROR_CONF_NO_VOL), 'debug' => $this->elFinder->mountErrors));
+            $this->output(array('error' => $this->elFinder->error(elFinder::ERROR_CONF, elFinder::ERROR_CONF_NO_VOL)));
         }
 
         // telepat_mode: on
@@ -370,7 +361,7 @@ class elFinderConnector
         $signedEditorCallback = $cmd === 'editor'
             && isset($src['name'], $src['method'])
             && $src['name'] === 'ZohoOffice' && $src['method'] === 'save';
-        if ($this->csrfProtectedCommand($cmd) || ($cmd === 'editor' && !$signedEditorCallback)) {
+        if ($this->csrfProtectedCommand($cmd) || ($cmd === 'zipdl' && empty($src['download'])) || ($cmd === 'editor' && !$signedEditorCallback)) {
             if (!$this->validateCsrfToken()) {
                 $this->outputCsrfError();
             }
@@ -379,6 +370,10 @@ class elFinderConnector
 
         // collect required arguments to exec command
         $hasFiles = false;
+        if ($cmd === 'upload' && ((isset($src['range']) && !is_string($src['range']))
+            || (isset($_FILES['upload']) && !$this->validUploadFiles($_FILES['upload'])))) {
+            $this->output(['error' => $this->elFinder->error(elFinder::ERROR_INV_PARAMS, $cmd)]);
+        }
         foreach ($this->elFinder->commandArgsList($cmd) as $name => $req) {
             if ($name === 'FILES') {
                 if (isset($_FILES)) {
@@ -389,6 +384,9 @@ class elFinderConnector
             } else {
                 $arg = $src[$name] ?? '';
 
+                if (!$this->validArgument($cmd, $name, $arg) || ($req && $arg === [])) {
+                    $this->output(['error' => $this->elFinder->error(elFinder::ERROR_INV_PARAMS, $cmd)]);
+                }
                 if (!is_array($arg) && $req !== '') {
                     $arg = trim($arg);
                 }
@@ -398,8 +396,6 @@ class elFinderConnector
                 $args[$name] = $arg;
             }
         }
-
-        $args['debug'] = isset($src['debug']) ? !!$src['debug'] : false;
 
         $args = $this->input_filter($args);
         if ($hasFiles) {
@@ -427,6 +423,42 @@ class elFinderConnector
             }
             exit();
         }
+    }
+
+    private function validArgument($cmd, $name, $value)
+    {
+        $collection = in_array($name, ['targets', 'dirs', 'hashes', 'upload_path', 'upload', 'renames',
+            'intersect', 'mtime', 'mimes', 'options', 'args'], true)
+            || ($name === 'name' && $cmd === 'upload');
+        if (!is_array($value)) {
+            return is_scalar($value) && (!$collection || $value === ''
+                || ($cmd === 'upload' && $name === 'mimes' && $value === 'chunkfail'));
+        }
+        if (!$collection && !($cmd === 'editor' && $name === 'name')) {
+            return false;
+        }
+        if ($name === 'targets' && !array_is_list($value)) {
+            return false;
+        }
+        return array_all($value, fn($item) => is_scalar($item));
+    }
+
+    private function validUploadFiles($files)
+    {
+        if (!is_array($files) || !isset($files['name']) || !is_array($files['name'])) {
+            return false;
+        }
+        foreach (['name', 'type', 'tmp_name', 'size', 'error'] as $field) {
+            if (!isset($files[$field]) || !is_array($files[$field]) || array_keys($files[$field]) !== array_keys($files['name'])) {
+                return false;
+            }
+            foreach ($files[$field] as $value) {
+                if (!is_string($value) && !is_int($value)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**

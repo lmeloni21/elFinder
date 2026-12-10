@@ -74,7 +74,7 @@ $tests['initialization issues and reuses a session token'] = function () use ($f
     securityAssert($response['csrf'] === $token, 'Unexpired session token should be stable across tabs');
 };
 $tests['every mutating connector command rejects a missing token'] = function () use ($finder) {
-    foreach (array('archive', 'chmod', 'duplicate', 'extract', 'mkdir', 'mkfile', 'netmount', 'paste', 'put', 'rename', 'resize', 'rm', 'upload') as $command) {
+    foreach (array('archive', 'chmod', 'duplicate', 'extract', 'mkdir', 'mkfile', 'netmount', 'paste', 'put', 'rename', 'resize', 'rm', 'upload', 'url', 'abort', 'zipdl', 'callback') as $command) {
         $response = securityConnectorRequest($finder, array('cmd' => $command));
         securityAssert(!empty($response['csrfReload']) && in_array('HTTP/1.1 403 Forbidden', $response['header']), 'Missing CSRF validation for ' . $command);
     }
@@ -133,4 +133,25 @@ $tests['a token issued to a different session cannot authorize writes'] = functi
     securityAssert(!empty($response['csrfReload']) && !file_exists($fixture . '/root/cross-session'), 'Another session token was accepted');
 };
 
+$tests['typed arguments and server-only diagnostics'] = function () use ($finder, $rootHash) {
+    $response = securityConnectorRequest($finder, ['cmd' => 'open', 'target' => $rootHash, 'init' => 1]);
+    securityAssert(!isset($response['debug']), 'Request enabled server diagnostics');
+    foreach ([['cmd' => 'open', 'target' => [$rootHash]], ['cmd' => 'info', 'targets' => [[$rootHash]]]] as $request) {
+        securityAssert(in_array(elFinder::ERROR_INV_PARAMS, securityConnectorRequest($finder, $request)['error']), 'Unexpected parser result');
+    }
+};
+$tests['one-time download serves the issued bytes once'] = function () use ($finder, $rootHash, $fixture) {
+    $token = securityConnectorRequest($finder, ['cmd' => 'open', 'init' => 1])['csrf'];
+    file_put_contents($fixture . '/root/once.txt', 'issued content');
+    $_SERVER['SERVER_NAME'] = 'fixture.local';
+    $_SERVER['REQUEST_URI'] = '/connector';
+    $volume = $finder->getVolume($rootHash);
+    $response = securityConnectorRequest($finder, ['cmd' => 'url', 'target' => securityHash($volume, 'once.txt'), 'options' => ['onetime' => 1]], $token);
+    securityAssert(isset($response['url']), 'Ticket missing');
+    parse_str(parse_url($response['url'], PHP_URL_QUERY), $args);
+    $download = securityConnectorRequest($finder, $args);
+    securityAssert(isset($download['pointer']) && stream_get_contents($download['pointer']) === 'issued content', 'Wrong snapshot');
+    fclose($download['pointer']);
+    securityAssert(!empty(securityConnectorRequest($finder, $args)['error']), 'Ticket reused');
+};
 exit(securityRunTests($tests));

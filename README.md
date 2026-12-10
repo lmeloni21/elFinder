@@ -99,24 +99,23 @@ Requirements
 
 ### Server
  * Any web server
- * PHP 5.2+ (Recommend PHP 5.4 or higher) And for thumbnails - GD / Imagick module / convert(imagemagick) require
-     * Recommend PHP 7.1 or higher to supports non-ASCII character of file path/name on the Windows server
+ * PHP 8.5 with mbstring and fileinfo. Image processing and remote drivers have additional extension requirements.
 
 Installation
 ------------
 ### Builds (compressed)
  1. Download and unzip one of the [builds](#downloads) below to your PHP server
- 2. Rename `/php/connector.minimal.php-dist` to `/php/connector.minimal.php`
+ 2. Configure web-server authentication and private storage as described in [the integration guide](SECURITY_INTEGRATION.md), then copy `php/connector.minimal.php-dist` to `php/connector.minimal.php`.
  3. Load `/elfinder.html` in your browser to run elFinder
 
 ### Source (uncompressed)
  1. Clone this repository to your PHP server
 
       ```
-      $ git clone https://github.com/Studio-42/elFinder.git
+      $ git clone https://github.com/lmeloni21/elFinder.git
       ```
 
- 2. Rename `/php/connector.minimal.php-dist` to `/php/connector.minimal.php`
+ 2. Configure web-server authentication and private storage as described in [the integration guide](SECURITY_INTEGRATION.md), then copy `php/connector.minimal.php-dist` to `php/connector.minimal.php`.
  3. Load `/elfinder.src.html` in your browser to run elFinder
 
 ### Installer
