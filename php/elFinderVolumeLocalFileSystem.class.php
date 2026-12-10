@@ -38,7 +38,6 @@ class elFinderVolumeLocalFileSystem extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     protected $driverId = 'l';
 
     /**

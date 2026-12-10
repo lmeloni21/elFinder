@@ -16,7 +16,6 @@ class elFinderVolumeBox extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     protected $driverId = 'bd';
 
     /**
@@ -59,7 +58,6 @@ class elFinderVolumeBox extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     protected $tmp = '';
 
     /**
@@ -67,7 +65,6 @@ class elFinderVolumeBox extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     public $netMountKey = '';
 
     /**

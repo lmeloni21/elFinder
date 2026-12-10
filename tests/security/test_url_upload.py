@@ -82,7 +82,8 @@ class UrlUploadSecurityTests(unittest.TestCase):
         return server
 
     def probe(self, url, mode="fetch", ca=None, **options):
-        arguments = [os.environ.get("PHP_BINARY", "php"), "-d", "xdebug.mode=off", "-d", "display_errors=stderr"]
+        arguments = [os.environ.get("PHP_BINARY", "php"), "-d", "xdebug.mode=off",
+                     "-d", "error_reporting=E_ALL", "-d", "display_errors=stderr"]
         if ca:
             arguments.extend(["-d", "curl.cainfo=" + str(ca)])
         arguments.extend([str(PROBE), json.dumps(dict(url=url, mode=mode, **options))])

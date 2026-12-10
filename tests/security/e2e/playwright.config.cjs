@@ -24,7 +24,7 @@ module.exports = defineConfig({
     { name: 'minimal-jquery4', metadata: { bundle: 'minimal', jquery: '4' } },
     { name: 'full-minified-jquery4', metadata: { bundle: 'full', jquery: '4', minified: true } },
     { name: 'minimal-minified-jquery4', metadata: { bundle: 'minimal', jquery: '4', minified: true } },
-    { name: 'http', testMatch: 'protocol.spec.cjs' }
+    { name: 'http', testMatch: ['protocol.spec.cjs', 'private-connector.spec.cjs'] }
   ],
   webServer: {
     command: 'node tests/security/e2e/server.cjs',

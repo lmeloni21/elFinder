@@ -2,7 +2,6 @@
 
 class elFinderEditorOnlineConvert extends elFinderEditor
 {
-    #[\Override]
     protected $allowed = array('init', 'api');
 
     public function enabled()

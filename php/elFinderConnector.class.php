@@ -440,7 +440,12 @@ class elFinderConnector
         if ($name === 'targets' && !array_is_list($value)) {
             return false;
         }
-        return array_all($value, fn($item) => is_scalar($item));
+        foreach ($value as $item) {
+            if (!is_scalar($item)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private function validUploadFiles($files)

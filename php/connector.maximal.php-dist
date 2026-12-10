@@ -46,4 +46,4 @@ $opts['bind'] = [
     ],
 ];
 
-new elFinderConnector(new elFinder($opts))->run();
+(new elFinderConnector(new elFinder($opts)))->run();

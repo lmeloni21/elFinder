@@ -1,7 +1,7 @@
 <?php
 
-if (PHP_VERSION_ID < 80500) {
-    throw new RuntimeException('This elFinder branch requires PHP 8.5 or newer.');
+if (PHP_VERSION_ID < 80300) {
+    throw new RuntimeException('This elFinder branch requires PHP 8.3 or newer.');
 }
 
 define('ELFINDER_PHP_ROOT_PATH', __DIR__);

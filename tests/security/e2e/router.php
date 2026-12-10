@@ -9,6 +9,20 @@ $root = dirname(dirname(dirname(__DIR__)));
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 if ($path === '/health') { echo 'ok'; exit; }
 
+if (preg_match('~^/private/(minimal|maximal)(/unsafe)?$~', $path, $match)) {
+    // Simulate the web server's verified REMOTE_USER with fixture-only Basic credentials.
+    unset($_SERVER['REMOTE_USER']);
+    $account = $_SERVER['PHP_AUTH_USER'] ?? '';
+    if (in_array($account, ['alpha', 'beta'], true) && ($_SERVER['PHP_AUTH_PW'] ?? '') === 'fixture-only') {
+        $_SERVER['REMOTE_USER'] = $account;
+    }
+    $variant = $match[1];
+    $storage = isset($match[2]) ? "$fixture/www/storage" : "$fixture/private-$variant";
+    putenv("ELFINDER_PRIVATE_STORAGE=$storage");
+    require "$root/php/connector.$variant.php-dist";
+    exit;
+}
+
 // Only serve explicit static asset trees, never arbitrary repository PHP files.
 if (preg_match('~^/(?:build/(?:full|minimal)/(?:js|css|img|sounds)/|jquery/)~', $path)) {
     $file = realpath($root . $path);

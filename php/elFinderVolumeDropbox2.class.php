@@ -22,7 +22,6 @@ class elFinderVolumeDropbox2 extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     protected $driverId = 'db';
 
     /**
@@ -45,7 +44,6 @@ class elFinderVolumeDropbox2 extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     protected $tmp = '';
 
     /**
@@ -53,7 +51,6 @@ class elFinderVolumeDropbox2 extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     public $netMountKey = '';
 
     /**

@@ -15,7 +15,6 @@ class elFinderVolumeMySQL extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     protected $driverId = 'm';
 
     /**

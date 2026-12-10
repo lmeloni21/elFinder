@@ -1,7 +1,6 @@
 <?php
 require __DIR__ . '/bootstrap.php';
 
-securityAssert(PHP_VERSION_ID >= 80500, 'This migration suite requires PHP 8.5+');
 error_reporting(E_ALL);
 class SecurityExtensibleBoxDriver extends elFinderVolumeBox
 {
@@ -12,7 +11,7 @@ $tests = [];
 $tests['remote driver operations can still be implemented by subclasses'] = function () {
     securityAssert((new SecurityExtensibleBoxDriver())->extractForTest() === 'custom extraction', 'Driver extension contract changed');
 };
-$tests['bundled drivers and plugins load and construct on PHP 8.5 without deprecations'] = function () {
+$tests['bundled drivers and plugins load and construct without PHP diagnostics'] = function () {
     set_error_handler(function ($level, $message, $file, $line) {
         throw new ErrorException($message, 0, $level, $file, $line);
     });
@@ -29,7 +28,7 @@ $tests['bundled drivers and plugins load and construct on PHP 8.5 without deprec
         restore_error_handler();
     }
 };
-$tests['encoding conversion preserves Latin-1 data on PHP 8.5'] = function () {
+$tests['encoding conversion preserves Latin-1 data'] = function () {
     // This path previously used the removed/deprecated utf8_encode fallback.
     $finder = (new ReflectionClass(elFinder::class))->newInstanceWithoutConstructor();
     securityAssert($finder->utf8Encode("caf\xe9") === "caf\xc3\xa9", 'Latin-1 conversion changed');

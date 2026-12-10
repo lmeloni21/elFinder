@@ -99,7 +99,8 @@ Requirements
 
 ### Server
  * Any web server
- * PHP 8.5 with mbstring and fileinfo. Image processing and remote drivers have additional extension requirements.
+ * PHP 8.3, 8.4, or 8.5 with `fileinfo`, `mbstring`, and `json` (built into PHP). The distributed connector uses `fileinfo` to check uploaded content.
+ * Image processing and optional drivers have additional extension requirements. See the [PHP regression guide](PHP85_MIGRATION.md) and [deployment guide](SECURITY_INTEGRATION.md).
 
 Installation
 ------------

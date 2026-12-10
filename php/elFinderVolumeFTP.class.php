@@ -16,7 +16,6 @@ class elFinderVolumeFTP extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     protected $driverId = 'f';
 
     /**
@@ -75,7 +74,6 @@ class elFinderVolumeFTP extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     protected $tmp = '';
 
     /**

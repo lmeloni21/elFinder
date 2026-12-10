@@ -16,7 +16,6 @@ class elFinderVolumeOneDrive extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     protected $driverId = 'od';
 
     /**
@@ -47,7 +46,6 @@ class elFinderVolumeOneDrive extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     protected $tmp = '';
 
     /**
@@ -55,7 +53,6 @@ class elFinderVolumeOneDrive extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     public $netMountKey = '';
 
     /**

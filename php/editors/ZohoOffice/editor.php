@@ -4,7 +4,6 @@ class elFinderEditorZohoOffice extends elFinderEditor
 {
     private static $curlTimeout = 20;
 
-    #[\Override]
     protected $allowed = array('init', 'save', 'chk');
 
     protected $editor_settings = array(

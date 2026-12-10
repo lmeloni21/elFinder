@@ -40,7 +40,10 @@ with tempfile.TemporaryDirectory(prefix='elfinder-mysql-') as temporary:
         sql += (ROOT / 'php/MySQLStorage.sql').read_text()
         subprocess.run(client, input=sql, text=True, check=True, capture_output=True)
         env = dict(os.environ, ELFINDER_MYSQL_SOCKET=str(socket))
-        result = subprocess.run([os.environ.get('PHP_BINARY', 'php'), '-d', 'xdebug.mode=off', str(Path(__file__).with_suffix('.php'))], env=env, timeout=30)
+        result = subprocess.run(
+            [os.environ.get('PHP_BINARY', 'php'), '-d', 'xdebug.mode=off', '-d', 'error_reporting=E_ALL',
+             str(Path(__file__).with_suffix('.php'))], env=env, timeout=30,
+        )
         result_code = result.returncode
     finally:
         process.terminate()

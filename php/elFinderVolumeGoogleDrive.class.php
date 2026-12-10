@@ -16,7 +16,6 @@ class elFinderVolumeGoogleDrive extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     protected $driverId = 'gd';
 
     /**
@@ -81,7 +80,6 @@ class elFinderVolumeGoogleDrive extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     protected $tmp = '';
 
     /**
@@ -89,7 +87,6 @@ class elFinderVolumeGoogleDrive extends elFinderVolumeDriver
      *
      * @var string
      **/
-    #[\Override]
     public $netMountKey = '';
 
     /**
